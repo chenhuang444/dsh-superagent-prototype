@@ -149,6 +149,23 @@ it('tells of the default branch\'s pipeline when its failed jobs change and once
   h.store.close()
 })
 
+it('keeps a subscribed Thread that names no Issue or MR on its Thread only, and the round ready', async () => {
+  const h = gitlabHost()
+  started(h)
+  glab(h.commands, {})
+  const now = new Date().toISOString()
+  h.store.threads.save({ key: 'gitlab:100', ref: { source: 'gitlab', id: '100' }, createdAt: now, lastAt: now,
+    subscriptions: ['t'], correlated: [], pending: [], meta: {} })
+  await pollRound(h.ctx)
+  expect(h.store.threads.get('gitlab:100')!.meta.pollError).toMatch(/gitlab:mr:100/)
+  expect(h.board.all.gitlab).toMatchObject({ state: 'ready', detail: expect.stringContaining('name no Issue or MR: gitlab:100') })
+  expect(gitlabKind.threadProblem!('mr:100')).toBeUndefined()
+  expect(gitlabKind.threadProblem!('issue:3')).toBeUndefined()
+  expect(gitlabKind.threadProblem!('ci:main')).toBeUndefined()
+  expect(gitlabKind.threadProblem!('mr:x')).toMatch(/gitlab:mr:<iid>/)
+  h.store.close()
+})
+
 it('waits for setup, stays off on another forge, pauses while off, and reports a failure escaping the loop as its health', async () => {
   const start = async (overrides: Parameters<typeof gitlabHost>[1], enabled = true) => {
     const board = new HealthBoard()

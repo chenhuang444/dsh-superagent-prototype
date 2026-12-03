@@ -169,6 +169,8 @@ it('lets a worker follow a related thread for context, which the main Session he
     reason: 'The issue it fixes.' } })])
   expect(h.relays(h.runtime.masterId)).toEqual([])
   await expect(h.runTool(sessionId, 'orchestrator_thread_follow', { thread: 'github', reason: 'x' })).rejects.toThrow(/<source>:<id>/)
+  await expect(h.runTool(sessionId, 'orchestrator_thread_follow', { thread: 'github:pr:7', reason: 'x' })).rejects.toThrow(/github:<number>/)
+  expect(h.runtime.store.threads.get('github:pr:7')).toBeUndefined()
   expect(await h.runTool(h.runtime.masterId, 'orchestrator_ticket_note', { ticket_id: ticket.id, text: 'Ticket B renamed the setting.' }))
     .toMatchObject({ reason: 'Noted for the worker' })
   await h.runtime.idle()

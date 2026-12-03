@@ -37,6 +37,8 @@ it('registers the GitLab tools for a GitLab deployment only', () => {
   expect(names(executorTools(host(githubForge), { id: 't' } as Ticket)).filter(item => item.startsWith('gitlab_'))).toEqual([])
   expect(names(executorTools(host(gitlabForge, testGitlabDeployment()), { id: 't' } as Ticket)).filter(item => item.startsWith('gitlab_')))
     .toEqual(['gitlab_reply', 'gitlab_resolve', 'gitlab_mr_create', 'gitlab_mr_update', 'gitlab_mr_close', 'gitlab_upload', 'gitlab_job_retry'])
+  const follow = executorTools(host(gitlabForge, testGitlabDeployment()), { id: 't' } as Ticket).find(item => item.name === 'orchestrator_thread_follow')!
+  expect(JSON.stringify(z.toJSONSchema(follow.schema))).toContain('such as gitlab:mr:<iid>')
 })
 
 it('writes only to the ticket\'s own Issues and MRs, never one it follows for context, nor for an ended ticket', async () => {

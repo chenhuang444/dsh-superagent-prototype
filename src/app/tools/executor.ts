@@ -4,6 +4,7 @@ import { liveTicket, type EngineForExecutor, type Ticket } from '../../core/inde
 import { IM_WORDS } from '../../infra/text.ts'
 import type { Forge } from '../../forge/types.ts'
 import type { SourceContext } from '../../sources/host.ts'
+import type { SourceRegistry } from '../../sources/registry.ts'
 import { readResource, type ResourceHost } from '../resources.ts'
 import type { Store } from '../store.ts'
 import { reportRelay, threadFollowedNotice } from '../notices.ts'
@@ -20,6 +21,8 @@ export interface ExecutorToolsHost {
   readonly forge: Forge
   /** The context of the forge's Source, through which a claim binds the review's Thread. */
   readonly forgeContext: SourceContext
+  /** The installed Source kinds, which check a followed Thread's id. */
+  readonly sources: Pick<SourceRegistry, 'threadProblem'>
   sendReplies(): Promise<void>
 }
 
@@ -52,7 +55,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       name: 'orchestrator_thread_unrelated',
       description: 'Stop following an attached thread that is not about this ticket, as the work section says; its own threads cannot be dropped.',
       schema: z.object({
-        thread: z.string().min(1).describe('The thread key, which trigger/<id> of one of its messages shows as thread, such as feishu:<chat>:<root> or github:<number>.'),
+        thread: z.string().min(1).describe(`The thread key, which trigger/<id> of one of its messages shows as thread, such as feishu:<chat>:<root> or ${host.forge.threadExample}.`),
         reason: z.string().trim().min(1).max(300).describe('One sentence on why the thread is not about this ticket.'),
       }).strict(),
       execute: async args => { host.engine.markUnrelated(ticketId, args.thread, args.reason); return { removed: true, thread: args.thread } },
@@ -61,13 +64,16 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       name: 'orchestrator_thread_follow',
       description: 'Follow a related thread, such as an Issue or another PR, for context only.',
       schema: z.object({
-        thread: z.string().describe('Thread key, such as github:<number>.'),
+        thread: z.string().describe(`Thread key, such as ${host.forge.threadExample}.`),
         reason: z.string().trim().min(1).max(300).describe('How it relates, in one sentence.'),
       }).strict(),
       execute: async args => host.store.atomic(() => {
         const at = args.thread.indexOf(':')
-        if (at < 1 || at === args.thread.length - 1) throw new Error('A thread key is <source>:<id>, such as github:<number>')
-        const followed = host.engine.followForContext(ticketId, { source: args.thread.slice(0, at), id: args.thread.slice(at + 1) })
+        if (at < 1 || at === args.thread.length - 1) throw new Error(`A thread key is <source>:<id>, such as ${host.forge.threadExample}`)
+        const ref = { source: args.thread.slice(0, at), id: args.thread.slice(at + 1) }
+        const problem = host.sources.threadProblem(ref.source, ref.id)
+        if (problem) throw new Error(problem)
+        const followed = host.engine.followForContext(ticketId, ref)
         if (followed) host.sessions.notify(...threadFollowedNotice(ticketId, args.thread, args.reason))
         return { followed, thread: args.thread }
       }),

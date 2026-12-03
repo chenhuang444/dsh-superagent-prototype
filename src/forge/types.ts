@@ -83,6 +83,8 @@ export interface Forge {
   readPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string>
   /** The original records `orchestrator_read` serves under `prefix`, such as `github/`. */
   resource: { prefix: string; read(commands: Commands, resource: string): Promise<unknown> }
+  /** How tool descriptions write a Thread key of this forge's review or Issue, such as `github:<number>`. */
+  threadExample: string
   /** The built-in skill this forge registers in every Session, by its name (`skill/<name>` keys its override). */
   skill: ForgeKind
 }

@@ -29,6 +29,7 @@ export const gitlabForge: Forge = {
   review: review as ForgeReview<never>,
   readPath: readGitlabPath,
   resource: { prefix: 'gitlab/', read: readGitlab },
+  threadExample: 'gitlab:mr:<iid>',
   skill: 'gitlab',
 }
 registerForge(gitlabForge)

@@ -32,6 +32,8 @@ function scopeOf(meta: Record<string, unknown>): Scope | undefined {
 const USERNAME = '[A-Za-z0-9_.\\-]+'
 /** GitLab's Maintainer role. */
 const MAINTAINER = 40
+/** An Issue's or MR's Thread id: `issue:<iid>` or `mr:<iid>`. */
+const THREAD_ID = /^(issue|mr):([1-9]\d*)$/
 export const gitlabKind: SourceKind<GitlabConfig> = {
   kind: SOURCE,
   title: { zh: 'GitLab', en: 'GitLab' },
@@ -70,6 +72,8 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
   health: ['gitlab'],
   channel: { send: sendGitlab, link: gitlabLink },
   threadContext: gitlabThreadContext,
+  threadProblem: id => THREAD_ID.test(id) || id.startsWith('ci:') ? undefined
+    : `A GitLab thread is gitlab:mr:<iid> for a merge request or gitlab:issue:<iid> for an Issue${/^\d+$/.test(id) ? `, such as gitlab:mr:${id}` : ''}`,
   // `!12` names MR 12, `#12` Issue 12, and so does their page on any GitLab server.
   find: query => {
     const text = query.trim()
@@ -205,10 +209,10 @@ async function watch(ctx: SourceContext, signal: AbortSignal): Promise<void> {
 }
 interface Round {
   started: string; signal?: AbortSignal | undefined
-  mrs: Map<number, Promise<Mr>>; read: Set<string>; failures: string[]; dropped: string[]; tally: Tally
+  mrs: Map<number, Promise<Mr>>; read: Set<string>; failures: string[]; dropped: string[]; malformed: string[]; tally: Tally
 }
 const newRound = (signal?: AbortSignal): Round => ({ started: new Date().toISOString(), signal, mrs: new Map(), read: new Set(),
-  failures: [], dropped: [], tally: { skipped: 0 } })
+  failures: [], dropped: [], malformed: [], tally: { skipped: 0 } })
 const stopped = (ctx: SourceContext, round: Round): boolean => !!round.signal?.aborted || !ctx.config(SOURCE)
 /** True when GitLab answers 404 for one Issue or MR of a project it still lists: the item was deleted or moved. */
 const deleted = (error: unknown): boolean => error instanceof CliError && error.code === 404
@@ -241,6 +245,7 @@ export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promi
   if (stopped(ctx, round)) return
   if (round.failures.length) throw new Error(`${round.failures.length} GitLab reads failed: ${round.failures.slice(0, 3).join('; ')}`)
   const dropped = (round.dropped.length ? `; gone from GitLab: ${[...new Set(round.dropped)].join(', ')}` : '')
+    + (round.malformed.length ? `; subscribed threads that name no Issue or MR: ${round.malformed.join(', ')}` : '')
     + (round.tally.skipped ? `; ${round.tally.skipped} unreadable items skipped` : '')
   ctx.report('gitlab', { state: 'ready', detail: `${listed} updated Issues and merge requests${dropped}`, at: round.started })
 }
@@ -396,12 +401,15 @@ async function pollProjectCi(ctx: SourceContext, round: Round): Promise<void> {
     ctx.state.set(KV.gitlab.branchCi, { branch, failures: now, revision })
   } catch (error) { if (!stopped(ctx, round)) round.failures.push(`default branch pipeline: ${String(error)}`) }
 }
+/** Thrown for a subscribed Thread whose id names no Issue or MR; it can never be read, so it fails only its own Thread. */
+class MalformedThread extends Error {}
 /** Polls subscribed Issue and MR Threads the round has not read yet, each taking every note since its cursor. */
 export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
   await pollEach(ctx, SOURCE, () => stopped(ctx, round), async thread => {
     try { await pollThread(ctx, round, thread) }
     catch (error) {
-      if (!stopped(ctx, round)) counted(round, thread.ref.id, error)
+      if (error instanceof MalformedThread) round.malformed.push(thread.key)
+      else if (!stopped(ctx, round)) counted(round, thread.ref.id, error)
       throw error
     }
   }, thread => round.read.has(thread.ref.id))
@@ -409,8 +417,8 @@ export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, roun
 async function pollThread(ctx: SourceContext, round: Round, thread: Thread): Promise<void> {
   // The default branch's pipeline Thread has no Issue or MR to read; its pipeline arrives as Triggers.
   if (thread.ref.id.startsWith('ci:')) return
-  const match = /^(issue|mr):([1-9]\d*)$/.exec(thread.ref.id)
-  if (!match) throw new Error('Subscribed thread has no GitLab Issue or MR')
+  const match = THREAD_ID.exec(thread.ref.id)
+  if (!match) throw new MalformedThread(gitlabKind.threadProblem!(thread.ref.id))
   const isMr = match[1] === 'mr'
   const iid = Number(match[2])
   round.read.add(thread.ref.id)

@@ -110,6 +110,8 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
   threadContext?: ThreadContext<C>
   /** Maps a search query to candidate Thread keys (such as `github:12`) and Trigger search terms (such as a Feishu `om_` ID). */
   find?(query: string): { threads: string[]; terms: string[] }
+  /** What is wrong with `id` as one of this kind's Thread ids, with the right form, or undefined when it is one. */
+  threadProblem?(id: string): string | undefined
   /** Returns the ID of the Trigger whose message this Trigger replies to, when derivable without a network read. */
   repliesTo?(trigger: Trigger): string | undefined
   /** Policy section for kinds whose senders have their own identity. */

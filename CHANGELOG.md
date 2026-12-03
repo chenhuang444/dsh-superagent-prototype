@@ -19,6 +19,11 @@ All notable changes to dsh-superagent are recorded here. The format follows [Kee
 
 - Personal mode refuses a glab signed in as a bot user, such as a project access token's, and says to use `dedicated` for it, instead of reporting that the two glabs are signed in to different accounts.
 
+### Fixed
+
+- `orchestrator_thread_follow` refuses a Thread key its Source cannot read, such as `gitlab:100` for MR !100, and names the right form (`gitlab:mr:100`). Its description gives the deployment's forge's example instead of always `github:<number>`.
+- A subscribed GitLab or GitHub Thread whose id names no Issue, MR or PR no longer fails every polling round. The error stays on that Thread, and the Source's health stays ready and names it.
+
 ## 0.2.2-rc.3 - 2026-11-26
 
 This release still targets the DSH 0.2.2-rc.x interfaces and requires DSH 0.2.2-rc.2 or later.

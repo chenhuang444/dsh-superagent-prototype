@@ -28,5 +28,6 @@ export const githubForge: Forge = {
   review: review as ForgeReview<never>,
   readPath: readRepositoryPath,
   resource: { prefix: 'github/', read: readGithub },
+  threadExample: 'github:<number>',
   skill: 'github',
 }

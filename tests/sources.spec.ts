@@ -725,6 +725,17 @@ describe('github source', () => {
     expect(h.store.threads.get('github:ci:main')!.meta).not.toHaveProperty('pollError')
     h.store.close()
   })
+  it('keeps a subscribed Thread that names no Issue or PR on its Thread only, so the round does not fail', async () => {
+    const h = host()
+    h.store.tickets.save(openTicket('ticket'))
+    subscribed(h, { source: 'github', id: 'mr:7' })
+    h.store.threads.save({ ...h.store.threads.get('github:mr:7')!, lastAt: new Date().toISOString() })
+    const reads = github(h, {})
+    await pollGithubThreads(h)
+    expect(reads).toEqual([])
+    expect(h.store.threads.get('github:mr:7')!.meta.pollError).toMatch(/github:<number>/)
+    h.store.close()
+  })
   it('drops an Issue or a ticket\'s PR that GitHub answers 410 for, and keeps a failed PR read on its Thread', async () => {
     const h = host()
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')

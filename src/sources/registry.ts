@@ -106,6 +106,8 @@ export class SourceRegistry implements SourceScope {
     return { threads: [...new Set(found.flatMap(item => item.threads))], terms: [...new Set(found.flatMap(item => item.terms))] }
   }
   repliesTo(trigger: Trigger): string | undefined { return this.kinds.get(trigger.source)?.repliesTo?.(trigger) }
+  /** What is wrong with a Thread id of `source` as its kind sees it; undefined for a valid id, or a kind that checks none. */
+  threadProblem(source: string, id: string): string | undefined { return this.kinds.get(source)?.threadProblem?.(id) }
   threadContext(trigger: Trigger, settings = this.settings()): TriggerContext | undefined {
     const kind = this.kinds.get(trigger.source)
     const context = kind?.threadContext
