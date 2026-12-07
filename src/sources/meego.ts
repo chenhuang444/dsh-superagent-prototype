@@ -52,7 +52,7 @@ export const meegoKind: SourceKind<MeegoConfig> = {
     { key: 'notify', type: 'select', label: { zh: '评论里 @ 我', en: 'Mention me in comments' },
       options: [{ value: 'replies', label: { zh: '回复和结果', en: 'Replies and results' } }, { value: 'all', label: { zh: '所有评论，也包括“收到”', en: 'Every comment, acknowledgements too' } },
         { value: 'none', label: { zh: '不 @', en: 'Never' } }],
-      hint: { zh: '智能体用你的账号评论，飞书不会因此提醒你；在评论开头 @ 你，飞书才会通知。“回复和结果”不 @ 刚接下请求时的“收到”。', en: 'The agent comments with your account, which Feishu does not notify you of; a mention of you at the start of the comment does. Replies and results leaves out the acknowledgement posted when a request is taken.' } },
+      hint: { zh: '智能体用你的账号评论，飞书不会因此提醒你；评论开头 @ 你并把你放进通知名单，飞书才会通知。“回复和结果”不通知刚接下请求时的“收到”。', en: 'The agent comments with your account, which Feishu does not notify you of; it mentions you at the start of the comment and puts you on its notify list, which does. Replies and results leaves out the acknowledgement posted when a request is taken.' } },
     { key: 'watch', type: 'switch', label: { zh: '评论时把我加为关注人', en: 'Add me as a watcher when commenting' },
       hint: { zh: '智能体在工作项上评论时，你不在关注人里就把你加上，之后这个工作项的变化飞书会通知你。从关注人里去掉自己后，智能体下次评论时又会加上。', en: 'When the agent comments on a work item you do not watch, it adds you to the watchers, so Feishu notifies you of later changes. If you remove yourself, the agent\'s next comment adds you again.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' } },

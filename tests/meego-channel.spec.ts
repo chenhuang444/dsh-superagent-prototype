@@ -39,15 +39,23 @@ it('posts a signed comment with its marker once, and finds it again on a retry',
   h.close()
 })
 
-it('mentions the operator, who is not notified of their own account\'s comments, as the notify setting says', async () => {
+it('mentions and notifies the operator, who is not notified of their own account\'s comments, as the notify setting says', async () => {
   expect(meegoMention('Ada', 'lark_ada')).toBe(ADA)
   const posted = async (notify: string | undefined, kind: OutboundMessage['kind'], id: string) => {
     const h = meegoHost(notify ? { notify } : {})
     let content = ''
-    meegle(h.commands, { 'comment list': comments([]), 'comment add': (args: string[]) => { content = flag(args, '--content')!; return { success: true } } })
+    let list: string | undefined
+    meegle(h.commands, { 'comment list': comments([]), 'comment add': (args: string[]) => {
+      content = flag(args, '--content')!
+      list = flag(args, '--notify-user-list')
+      expect(flag(args, '--notify-user-type')).toBe(list === undefined ? undefined : 'user_key')
+      return { success: true }
+    } })
     await sendMeego(h, message(id, '收到', kind))
     h.close()
-    return content.startsWith(`${MEEGO_PREFIX} ${ADA} 收到`)
+    const mentioned = content.startsWith(`${MEEGO_PREFIX} ${ADA} 收到`)
+    expect(list).toBe(mentioned ? OWNER : undefined)
+    return mentioned
   }
   expect(await posted(undefined, 'reply', 'n1')).toBe(true)
   expect(await posted(undefined, 'notice', 'n2')).toBe(true)

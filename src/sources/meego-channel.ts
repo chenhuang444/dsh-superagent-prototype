@@ -42,7 +42,10 @@ const highlight = (text: string): string =>
 export const meegoSignature = (name: string, trigger: string, text: string): string => chinese(text)
   ? `—— 由 DSH superagent 代 ${name} 发出。👉 找 agent 请在评论开头写 ${highlight(`${trigger}:`)}`
   : `— Posted by DSH superagent on behalf of ${name}. 👉 To address the agent, start a comment with ${highlight(`${trigger}:`)}`
-/** A mention of a person as Feishu Project writes it, which notifies them; `larkUserId` is their lark_user_id. */
+/**
+ * A mention of a person as Feishu Project writes it; `larkUserId` is their lark_user_id. It shows the name only: the notify
+ * list of `comment add` is what notifies.
+ */
 export const meegoMention = (name: string, larkUserId: string): string =>
   `@${name}<!-- mention:${JSON.stringify({ id: `lark_user_id_${larkUserId}`, cn_name: name, blockType: 'AT_USER_BLOCK' })} -->`
 /**
@@ -52,8 +55,8 @@ export const meegoMention = (name: string, larkUserId: string): string =>
 export const signedComment = (text: string, name: string, trigger: string, bits: string, mention = ''): string =>
   `${MEEGO_PREFIX} ${mention ? `${mention} ` : ''}${text.trimEnd()}\n\n${meegoSignature(name, trigger, text)}${invisibleMarker(bits)}`
 /**
- * Whether a comment of `kind` mentions the operator, under the Source's `notify`: the agent writes with their account, which
- * notifies nobody, so a mention is how they learn of it. `replies` leaves out the acknowledgement of a request they just wrote.
+ * Whether a comment of `kind` mentions and notifies the operator, under the Source's `notify`: the agent writes with their
+ * account, which notifies nobody, so the notify list is how they learn of it. `replies` leaves out the acknowledgement of a request they just wrote.
  */
 export const mentionsOperator = (notify: 'replies' | 'all' | 'none', kind: OutboundMessage['kind']): boolean =>
   notify === 'all' || (notify === 'replies' && kind !== 'acknowledgement')
@@ -98,9 +101,12 @@ export async function sendMeego(host: Pick<SourceContext, 'commands'>, message: 
   try {
     if (await find()) return 'sent'
     const config = binding.config<{ trigger: string; notify?: 'replies' | 'all' | 'none'; watch?: boolean }>('meego')
-    const mention = meego.larkUserId && mentionsOperator(config?.notify ?? 'replies', message.kind) ? meegoMention(meego.name, meego.larkUserId) : ''
+    const notify = mentionsOperator(config?.notify ?? 'replies', message.kind)
+    const mention = notify && meego.larkUserId ? meegoMention(meego.name, meego.larkUserId) : ''
+    // The mention only shows the name: Feishu Project notifies the people of the notify list, the comment's author included.
     await commands.meegle(['comment', 'add', '--project-key', projectKey, '--work-item-id', workItemId,
-      '--content', signedComment(message.text, meego.name, config?.trigger ?? 'agent', bits, mention)])
+      '--content', signedComment(message.text, meego.name, config?.trigger ?? 'agent', bits, mention),
+      ...notify ? ['--notify-user-type', 'user_key', '--notify-user-list', meego.userKey] : []])
     // A comment the list does not show yet is recorded when a poll finds its marker.
     await find().catch(() => false)
     // Watching is a courtesy to the operator: a failure leaves the comment sent and is tried again with the next one.
