@@ -115,6 +115,26 @@ it('adds, copies, renames, disables and deletes rules in Policy without touching
   expect(server.requests.filter(request => request.method === 'PUT').map(request => request.path)).toEqual(['settings/policy'])
 })
 
+it('adds a missing default rule and resets a rule with a default\'s ID to it, keeping whether it is on', async () => {
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  // The button counts the default rules that are missing or differ: all five here.
+  await click(find(`${zh.defaultRules} 5`, '.dt-section-title button'))
+  const row = (id: string) => all('.dt-default').find(item => item.textContent?.includes(id))!
+  // The fixture's copy rule shares the default's ID with its own name and condition; the others are not added.
+  expect(row('copy').textContent).toContain('与默认不同：名称、接单条件')
+  expect(row('research').textContent).toContain(zh.defaultRuleMissing)
+  await click(row('copy').querySelector('button')!)
+  expect(row('copy').textContent).toContain(zh.defaultRuleSame)
+  expect(row('copy').querySelector('button')).toBeNull()
+  await click(row('research').querySelector('button')!)
+  await click(find(zh.close, '.dt-modal-footer button'))
+  await click(zh.save)
+  expect(server.settings.policy.rules.map(rule => [rule.id, rule.name, rule.enabled, rule.kind])).toEqual([['copy', 'Copy fixes', true, undefined],
+    ['research', 'Questions and research', false, 'answer']])
+})
+
 it('shows the current Policy version once, explains what makes it up, and opens a Mandate\'s version in the Policy history', async () => {
   await mount()
   await click(zh['tab.eval'])

@@ -101,6 +101,12 @@
 .dt-rule-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-caption); }
 .dt-rule-dot[data-enabled] { background: var(--dsw-alias-brand-primary); }
 .dt-rule-body { display: flex; flex-direction: column; gap: 12px; padding: 8px 0 8px 28px; }
+.dt-modal.dt-defaults-modal { width: min(520px, 100%); }
+.dt-defaults { margin: 0; padding: 0; list-style: none; }
+.dt-default { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
+.dt-default-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.dt-default-text .dt-hint { margin: 0; }
+.dt-default-name { font-size: 14px; line-height: 22px; }
 .dt-model { display: flex; flex-direction: column; gap: 6px; }
 .dt-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .dt-changes { display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 20px; }

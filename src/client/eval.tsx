@@ -4,7 +4,7 @@ import { ADMISSION_DEFAULTS, ADMISSION_OPTIONS, type Admission, type AdmissionCe
 import type { AdmissionRowView } from '../sources/kind.ts'
 import { LIMITS } from '../limits.ts'
 import { DECISION_FILTERS, DECISION_KINDS, usePoll, type DecisionFilter, type Settings, type SourceView } from './api.ts'
-import { Button, DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch } from './controls.tsx'
+import { Button, DisclosureRow, Icon, InfoTip, Input, Modal, Pill, SegmentedControl, Switch } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine } from './rows.tsx'
@@ -71,6 +71,39 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
     <Switch className="dt-rule-switch" checked={rule.enabled} onChange={enabled => onChange({ ...rule, enabled })} label={t('ruleEnable',
       { name })} />
   </li>
+}
+
+// The fields a default rule fixes; whether a rule is on stays the team's choice, so a reset keeps it.
+const DEFAULT_FIELDS = ['name', 'kind', 'instruction'] as const
+const differing = (rule: Rule, preset: Rule) => DEFAULT_FIELDS.filter(key => (rule[key] ?? 'change') !== (preset[key] ?? 'change'))
+/** Offers each built-in rule: to add it when no rule has its id, or to reset that rule to it when they differ. */
+function DefaultRules({ rules, defaults, onAdd, onReset }: {
+  rules: Rule[]; defaults: Rule[]; onAdd: (rule: Rule) => void; onReset: (rule: Rule) => void
+}) {
+  const { t } = usePanel()
+  const [open, setOpen] = useState(false)
+  const rows = defaults.map(preset => {
+    const current = rules.find(rule => rule.id === preset.id)
+    return { preset, current, fields: current ? differing(current, preset) : [] }
+  })
+  const pending = rows.filter(row => !row.current || row.fields.length).length
+  return <>
+    <Button variant="ghost" size="sm" icon={<Icon name="refresh" />} onClick={() => setOpen(true)}>{t('defaultRules')}{pending > 0
+      && <span className="dt-count"> {pending}</span>}</Button>
+    <Modal className="dt-defaults-modal" open={open} onClose={() => setOpen(false)} title={t('defaultRules')} closeLabel={t('close')}
+      description={t('defaultRulesHint')} footer={<Button variant="ghost" onClick={() => setOpen(false)}>{t('close')}</Button>}>
+      <ul className="dt-defaults">{rows.map(({ preset, current, fields }) => <li key={preset.id} className="dt-default">
+        <div className="dt-default-text">
+          <span className="dt-default-name">{preset.name} <span className="dt-mono dt-hint">{preset.id}</span>{preset.kind === 'answer'
+            && <> · {t('ruleKind.answer')}</>}</span>
+          <span className="dt-hint">{!current ? t('defaultRuleMissing') : fields.length ? t('defaultRuleDiffers', {
+            fields: fields.map(key => t(`defaultField.${key}`)).join(t('listSeparator')) }) : t('defaultRuleSame')}</span>
+        </div>
+        {!current ? <Button variant="outline" size="sm" onClick={() => onAdd(preset)}>{t('addRow')}</Button>
+          : fields.length > 0 && <Button variant="outline" size="sm" onClick={() => onReset(preset)}>{t('resetToDefault')}</Button>}
+      </li>)}</ul>
+    </Modal>
+  </>
 }
 
 type Part = Record<string, unknown>
@@ -141,7 +174,7 @@ function AdmissionTable({ rows, labels, table, explicit, onChange }: {
 
 function PolicyBlock() {
   const { t } = usePanel()
-  const { settings: { blocks, sources, policyVersion }, reload } = useSettings()
+  const { settings: { blocks, sources, policyVersion, defaultRules }, reload } = useSettings()
   const draft = useBlockDraft('policy', blocks.policy.value, blocks.policy.revision)
   const policy = draft.value
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -167,8 +200,10 @@ function PolicyBlock() {
         <LabelValue label={t('policyVersion')} value={<span className="dt-mono">{policyVersion.slice(0, 8)}</span>} /><InfoTip
           text={t('policyVersionHint')} />
       </p>
-      <Section title={t('rules')} hint={t('rulesHint')} action={<Button variant="ghost" size="sm" icon={<Icon name="plus" />}
-        onClick={add}>{t('addRule')}</Button>}>
+      <Section title={t('rules')} hint={t('rulesHint')} action={<span className="dt-actions">
+        <DefaultRules rules={policy.rules} defaults={defaultRules} onAdd={rule => insert(rule, policy.rules.length)}
+          onReset={preset => edit({ rules: policy.rules.map(rule => rule.id === preset.id ? { ...preset, enabled: rule.enabled } : rule) })} />
+        <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={add}>{t('addRule')}</Button></span>}>
         {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
           expanded={expanded.has(rule.id)}
           onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next

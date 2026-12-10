@@ -64,7 +64,8 @@ export function assessmentOutcome(assessment: Assessment, settings: Pick<Setting
   return { kind: 'accept', title, scope, reason: assessment.reason, ...(assessment.acknowledgement ? { acknowledgement: assessment.acknowledgement } : {}),
     rules: matches.map(match => match.rule_id), audit, ...(name ? { name } : {}), ...(tier ? { tier } : {}), ...only }
 }
-const DEFAULT_RULES = [
+/** The rules new settings start with; the panel offers them to add or reset in existing settings. */
+export const DEFAULT_RULES: Rule[] = [
   { id: 'copy', name: 'Copy fixes', enabled: true, instruction: 'Explicit requests to correct a typo, wording, punctuation or existing translation. Preserve product promises and business meaning.' },
   { id: 'visual', name: 'Visual fixes', enabled: true, instruction: 'Explicit implementation requests for local spacing, alignment, overflow or styling, with a specified target or an objectively established existing standard/correct state to restore. Locating an element or calling it inconsistent, unattractive or hard to understand does not establish a target. Do not invent visual style, information hierarchy, rendering or interaction decisions. No redesign, new interaction or behavior. A known spacing defect does not authorize adjacent undefined restyling; assess only a clearly separable authorized scope. If direction or scope is unsettled, observe only: no acknowledgement, worker or unsolicited question.' },
   // Off by default: a team that wants people off the allowed list to bring a changed plan or contract to the agent turns them on.

@@ -2,7 +2,7 @@
 import { setupFields } from '../../deployment.ts'
 import type { ForgeKind } from '../../forge/types.ts'
 import { KV } from '../../kv.ts'
-import { policyVersion } from '../../policy.ts'
+import { DEFAULT_RULES, policyVersion } from '../../policy.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import { declaredVariables, executionRoot } from '../execution-environment.ts'
 import type { Store } from '../store.ts'
@@ -27,6 +27,7 @@ export function settingsView(store: Store, sources: SourceRegistry, health: Heal
   const block = <V>(name: 'policy' | 'eval' | 'executor', value: V) => ({ value, revision: store.blockRevision(name) })
   return {
     policyVersion: policyVersion(settings),
+    defaultRules: DEFAULT_RULES,
     blocks: { policy: block('policy', settings.policy), eval: block('eval', settings.eval), executor: block('executor',
       settings.executor) },
     sources: sources.instances(settings).map(instance => {

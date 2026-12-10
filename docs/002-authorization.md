@@ -105,6 +105,8 @@ Each rule describes a kind of proactive work. The Ticket's Mandate records the m
 
 For that Ticket, a rule's process and communication requirements override the defaults. A silence rule can suppress an acknowledgement; a review rule can name the required reviewer and approval before merge. Requirements that apply to every Ticket belong in team prompt sections instead.
 
+New settings start with the default rules. Existing settings keep their own rules through an upgrade, so new or updated default rules do not reach them by themselves. The Policy panel's **Default rules** lists every default rule against the current ones by ID: a missing one can be added, and one whose name, kind or instruction differs can be reset to the default without changing whether it is on. Both are draft edits that take effect on save.
+
 ### Answer-only rules
 
 A rule of kind `answer` admits a question instead of a change. An assessment that matches only answer rules accepts without implementation intent or a settled target, so a question that leaves a design decision open, such as whether an RPC can take an optional parameter, still qualifies. Any matched change rule keeps the usual direction checks.
