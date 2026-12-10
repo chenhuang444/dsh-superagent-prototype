@@ -26,6 +26,8 @@ export const USER_ERRORS = {
   notReached: ['refused', 'Trigger does not belong to this worker'],
   handedBack: ['refused', 'This ticket handed that trigger back already'],
   handedBackHere: ['refused', 'The worker of this ticket handed that trigger back as beyond it: accept it as new work, attach it to another ticket, or ignore it'],
+  tierNotAsked: ['refused', 'A model switch needs the trigger_id of the person\'s message that asked for it, which reached this ticket on one of its own threads'],
+  tierNoExecution: ['refused', 'This ticket has no Executor to switch'],
   workerDecides: ['refused', 'This message reached ticket {tickets} on its thread: its worker decides whether it belongs there and hands back what does not, which then arrives as a candidate. Only a stop goes through orchestrator_route, with kind stop'],
   ackNoChannel: ['refused', 'Acknowledgement requires an assigned human source message'],
   ackNotPerson: ['refused', 'Use the original human trigger, not a bot, CI or worker report'],

@@ -291,6 +291,29 @@ it('assesses a proactive observation in the orchestrator Session and creates the
   expect(await runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `ticket/${ticket.id}/assignment` })).toMatchObject({ text: expect.stringContaining('Proactively accepted under copy') })
 })
 
+it('accepts a question under an answer rule alone, keeps its worker from opening a review, and ends it on the ready answer', async () => {
+  const policy = runtime.store.settings().policy
+  const rules = policy.rules.map(rule => rule.id === 'research' ? { ...rule, enabled: true } : rule)
+  await runtime.settings.save('policy', { ...policy, rules }, runtime.store.blockRevision('policy'), 'panel')
+  await runtime.settings.save('eval', { ...runtime.store.settings().eval, mode: 'auto' }, runtime.store.blockRevision('eval'), 'panel')
+  const trigger = feishu('21', 'replace、delete、insert 能在 RPC 里加一个可选的时长参数吗？', { mentions: [] })
+  await receive(trigger)
+  vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_21', chat_id: CHAT }] })
+  await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
+  const accepted = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: 'RPC 时长参数',
+    worktree_name: 'rpc-duration', scope: 'feasibility', reason: 'a question about the RPC', intent_evidence: 'quoted', acknowledgement: '我看一下可行性。',
+    rule_assessments: rules.filter(rule => rule.enabled).map(rule => ({ rule_id: rule.id, matched: rule.id === 'research', reason: 'judged' })),
+    direction: { implementation_requested: false, target_basis: 'undetermined', requires_design_decision: true, evidence: 'asks whether it can' } })
+  const ticket = runtime.store.tickets.get((accepted.ticket as { ticket_id: string }).ticket_id)!
+  expect(ticket.mandate).toMatchObject({ strength: 'inferred', answer: true, basis: expect.objectContaining({ rules: ['research'] }) })
+  await runtime.idle()
+  expect(sections.get(`worker-${ticket.id}`)!.text({})).toContain(mandateInstructions({ strength: 'inferred', answer: true }))
+  expect(sections.get(`worker-${ticket.id}`)!.text({})).not.toContain(mandateInstructions({ strength: 'inferred' }))
+  await expect(runTool(`worker-${ticket.id}`, 'orchestrator_report', { state: 'progress', summary: 'pr open', pr_number: 42 })).rejects.toThrow('changes no code')
+  await runTool(`worker-${ticket.id}`, 'orchestrator_report', { state: 'ready', summary: '可以加，涉及三个 RPC', reply_to_trigger_id: trigger.id })
+  expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: expect.objectContaining({ outcome: 'completed' }) })
+})
+
 it('accepts silently under a rule that says so, gives the worker the rule procedure, and closes it as dropped when nothing is left for a human', async () => {
   const policy = runtime.store.settings().policy
   await runtime.settings.save('policy', { ...policy, rules: [...policy.rules, { id: 'silent-bugfix', name: '沉默地复现和修复', enabled: true, instruction: 'Reproduce minimally first; accept silently.' }] }, runtime.store.blockRevision('policy'), 'panel')
@@ -657,7 +680,7 @@ it('describes rule edits in the Policy history and skips Policy syncs that chang
   // The sync chat lists exactly the allowed users already, so nothing is saved.
   await runtime.settings.sync('feishu')
   expect(revision()).toBe(before)
-  await runtime.settings.save('policy', { ...runtime.store.settings().policy, rules: [{ ...settings.policy.rules[0]!, name: '文案' }, { ...settings.policy.rules[1]!, enabled: false }, { id: 'docs', name: '文档', enabled: true, instruction: 'x' }] }, runtime.store.blockRevision('policy'), 'panel')
+  await runtime.settings.save('policy', { ...runtime.store.settings().policy, rules: [{ ...settings.policy.rules[0]!, name: '文案' }, { ...settings.policy.rules[1]!, enabled: false }, ...settings.policy.rules.slice(2), { id: 'docs', name: '文档', enabled: true, instruction: 'x' }] }, runtime.store.blockRevision('policy'), 'panel')
   expect(policyHistory(runtime.store, runtime.sources, policyVersion(runtime.store.settings())).items[0]!.changes).toEqual([{ code: 'ruleRenamed', from: 'Copy fixes', to: '文案' }, { code: 'ruleDisabled', name: 'Visual fixes' }, { code: 'ruleAdded', name: '文档' }])
 })
 

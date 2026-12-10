@@ -89,9 +89,15 @@ export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: 
 
 /**
  * Returns additional system-prompt mandate instructions for a worker beyond the request: for work accepted proactively under
- * rules (`strength === 'inferred'`), restricts authorization to small internal changes within the rule scope; returns `''` for explicit requests.
+ * rules (`strength === 'inferred'`), restricts authorization to small internal changes within the rule scope, or, under answer
+ * rules only, to research and an answer; returns `''` for explicit requests.
  */
-export function mandateInstructions(mandate: Pick<Mandate, 'strength'>): string {
+export function mandateInstructions(mandate: Pick<Mandate, 'strength' | 'answer'>): string {
+  if (mandate.answer) return 'This ticket answers a question: research it and answer, without changing code. Read code, history, documents and '
+    + 'the thread, and run read-only commands; edit, commit, push or open no change request. When the answer is ready, report ready with '
+    + 'reply_to_trigger_id naming the question, then the ticket ends. A later request for a deeper or other analysis stays within it; '
+    + 'hand back a request to implement or change something with orchestrator_trigger_handback, unacknowledged, so it can start as its '
+    + 'own ticket, with the model its requester names.'
   return mandate.strength === 'inferred' ? 'This ticket has limited proactive authorization. Independently verify that it is a small change '
     + 'internal to one module within the accepted rule scope. If it requires public-interface or behavior changes, new interaction, product '
     + 'decisions or clarification, stop and report dropped; do not expand scope.' : ''
@@ -130,8 +136,10 @@ const capped = (text: string, limit: number, read: string) =>
  * optional routing note, and a preview of the replied-to message when the worker has not yet seen it.
  */
 export function triggerMessage(trigger: Trigger, link: { source_url?: string; source_url_read?: string }, note?: string, repliesTo?: Trigger) {
+  // A GitLab note's discussion, which a reply to it goes into.
+  const discussion = trigger.channel?.address.discussion
   return { trigger_id: trigger.id, from: trigger.actor.id, thread: threadKey(trigger.threads[0]!), at: trigger.at,
-    ...capped(trigger.text, TRIGGER_CHARS, `trigger/${trigger.id}`), ...link, ...(note ? { routing_note: note } : {}),
+    ...capped(trigger.text, TRIGGER_CHARS, `trigger/${trigger.id}`), ...link, ...discussion ? { discussion_id: discussion } : {}, ...(note ? { routing_note: note } : {}),
     ...(repliesTo ? { replies_to: { trigger_id: repliesTo.id, preview: repliesTo.text.replace(/\s+/g, ' ').slice(0, 160) } } : {}) }
 }
 /** Formats a peer trigger from the ticket's acceptance batch with author, timestamp, 160-character preview, and read resource path. */

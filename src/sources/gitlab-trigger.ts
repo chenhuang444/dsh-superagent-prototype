@@ -7,10 +7,14 @@ export { mentions } from './gitlab-identity.ts'
 export const SOURCE = 'gitlab'
 /** Issue and MR iids are separate sequences, so a Thread id names the kind: `issue:12`, `mr:34`. */
 export const threadId = (isMr: boolean, iid: number): string => `${isMr ? 'mr' : 'issue'}:${iid}`
-/** The GitLab reply address: an Issue or MR, and the discussion a reply goes into when the note was in a thread. */
-export const gitlabChannel = (isMr: boolean, iid: number, discussion?: string, url?: string): ChannelRef =>
+/**
+ * The GitLab reply address: an Issue or MR, the discussion a reply goes into, and what an acknowledgement reacts to: `note`,
+ * the id of the person's note, or `description` for a new Issue's or MR's own text.
+ */
+export const gitlabChannel = (isMr: boolean, iid: number, discussion?: string, url?: string,
+  react: { note: string } | { description: 'true' } | Record<string, never> = {}): ChannelRef =>
   ({ source: SOURCE, thread: `${SOURCE}:${threadId(isMr, iid)}`,
-    address: { kind: isMr ? 'mr' : 'issue', iid: String(iid), ...discussion ? { discussion } : {}, ...url ? { url } : {} } })
+    address: { kind: isMr ? 'mr' : 'issue', iid: String(iid), ...discussion ? { discussion } : {}, ...url ? { url } : {}, ...react } })
 /** The web page of an Issue or MR on the server at `url` (`https://host[:port]`). */
 export const gitlabPage = (url: string, repository: string, isMr: boolean, iid: number): string =>
   `${url}/${repository}/-/${isMr ? 'merge_requests' : 'issues'}/${iid}`
@@ -76,12 +80,16 @@ export function noteTrigger(note: GitlabNote, discussion: Pick<GitlabDiscussion,
   if (!text) return undefined
   const url = `${ref.url}#note_${note.id}`
   const thread = threadId(ref.isMr, ref.iid)
+  // A reply to a standard comment goes into its discussion too, which GitLab turns into a thread; a review decision is a
+  // system note, which takes no reply or reaction.
+  const review = kind === 'review'
   return { id: key('gitlab-note', thread, String(note.id)), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
-    ...author(note.author, kind === 'review' ? '' : note.body, agent), at: note.created_at, text,
-    ...kind !== 'review' && addressesAgent(note.body ?? '', agent) ? { addressed: 'mention' as const } : {},
-    channel: gitlabChannel(ref.isMr, ref.iid, discussion.individual_note ? undefined : discussion.id, url), url,
-    meta: { iid: ref.iid, isMr: ref.isMr, kind, noteId: note.id, discussionId: discussion.id, ...ref.mrAuthor ? { mrAuthor: ref.mrAuthor } : {},
-      ...place ? { path: place.path, line: place.line ?? null } : {}, ...kind !== 'review' ? owner(note.body ?? '', agent) : {} } }
+    ...author(note.author, review ? '' : note.body, agent), at: note.created_at, text,
+    ...!review && addressesAgent(note.body ?? '', agent) ? { addressed: 'mention' as const } : {},
+    channel: gitlabChannel(ref.isMr, ref.iid, review ? undefined : discussion.id, url, review ? {} : { note: String(note.id) }), url,
+    meta: { iid: ref.iid, isMr: ref.isMr, kind, noteId: note.id, discussionId: discussion.id, ...discussion.individual_note ? { individual: true } : {},
+      ...ref.mrAuthor ? { mrAuthor: ref.mrAuthor } : {},
+      ...place ? { path: place.path, line: place.line ?? null } : {}, ...!review ? owner(note.body ?? '', agent) : {} } }
 }
 /** The text of an Issue or MR that may address the agent: its description, and under `personal` its title too. */
 export const itemAddressed = (item: Pick<GitlabItem, 'title' | 'description'>, agent: GitlabIdentity): boolean =>
@@ -93,7 +101,7 @@ export function itemTrigger(item: GitlabItem, isMr: boolean, agent: GitlabIdenti
   return { id: key(isMr ? 'gitlab-mr' : 'gitlab-issue', String(item.iid)), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
     ...author(item.author, body, agent), at: item.created_at, text: `${item.title}\n\n${body}`,
     ...itemAddressed(item, agent) ? { addressed: 'mention' as const } : {},
-    channel: gitlabChannel(isMr, item.iid, undefined, item.web_url), url: item.web_url,
+    channel: gitlabChannel(isMr, item.iid, undefined, item.web_url, { description: 'true' }), url: item.web_url,
     meta: { iid: item.iid, isMr, kind: isMr ? 'mr' : 'issue', ...isMr ? { mrAuthor: item.author.username } : {}, ...owner(body, agent) } }
 }
 /** Builds the Trigger of a change of an MR's pipeline; CI has no sender. */

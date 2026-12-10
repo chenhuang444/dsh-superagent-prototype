@@ -396,7 +396,7 @@ Some generic modules still refer to a Source by name:
 | `src/sources/gitlab-identity.ts` | Under the GitLab identity (`dedicated` or `personal`), who wrote a note or item, whom it addresses (`@login` or the trigger word), and the marker and signature of what the host writes |
 | `src/sources/gitlab-trigger.ts` | GitLab Issues, merge requests, notes, review decisions and pipeline changes as Triggers; mentions and GitLab addresses |
 | `src/sources/gitlab-mr.ts` | The merge request rules: which merge requests a Ticket follows (`claimMr`, `observeMr`), the closes it reports to the Engine, and `mrEndNotices`, the chat notice of a Ticket that ended merged or closed |
-| `src/sources/gitlab-channel.ts` | The GitLab Channel: notes on Issues and merge requests and replies in their discussions, kept once by a hidden marker, `sent` or `gone` |
+| `src/sources/gitlab-channel.ts` | The GitLab Channel: notes on Issues and merge requests and replies in their discussions, kept once by a hidden marker, and acknowledgements as an 👀 reaction, kept once by the account's reaction; `sent` or `gone` |
 | `src/sources/gitlab-read.ts` | Reads of Issues, merge requests, notes, discussions and pipelines, repository paths, the `gitlab/` resources, and the Thread context of assessments |
 | `src/sources/personal-identity.ts` | What a Source under the operator's own account shares, GitLab `personal` and Feishu Project: `ownWords`, the text without quotes and code; `summons`, whether a line starts with the trigger word, after mentions a Source can normalize first; and the invisible marker of zero-width characters the host appends to what it writes |
 | `src/sources/meego.ts` | The Feishu Project (Meego) kind and plugin entry, exported as `./meego-watch`: its fields, scope, Policy rows (`items`, `comments`), execution variables, facts and search |
@@ -578,6 +578,7 @@ Each Executor has six application tools:
 | `orchestrator_thread_follow` | Subscribe to a related Thread for context and tell the main Session |
 | `gitlab_reply`, `gitlab_resolve`, `gitlab_mr_create`, `gitlab_mr_update`, `gitlab_mr_close`, `gitlab_upload`, `gitlab_job_retry` | GitLab deployments only: write to the ticket's own Issues and MRs with the host's glab, each body signed with the host's marker; under `personal` the workers' glab only reads |
 | `orchestrator_trigger_handback` | Hand back a message once, with a reason carried by its candidate |
+| `orchestrator_model_switch` | Switch the ticket to another model tier, or the default model, when a person on the allowed list asked on its own Threads |
 
 A hand-back returns `queued: false` if another Ticket still owns the message, or this Ticket never owned it. For example, a bot message went to Eval independently.
 

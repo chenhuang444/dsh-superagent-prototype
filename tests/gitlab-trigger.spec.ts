@@ -15,13 +15,19 @@ it('translates a note into a Trigger on its Issue or MR, with a reply address in
   const trigger = noteTrigger(NoteSchema.parse(note(5, 'alice', '@agent-bot please fix')), individual, ref(12), AGENT)!
   expect(trigger).toEqual({ id: key('gitlab-note', 'issue:12', '5'), source: 'gitlab', threads: [{ source: 'gitlab', id: 'issue:12' }],
     actor: { source: 'gitlab', id: 'alice' }, human: true, at: '2026-09-09T00:00:05Z', text: '@agent-bot please fix', addressed: 'mention',
-    channel: gitlabChannel(false, 12, undefined, `${WEB}/-/issues/12#note_5`), url: `${WEB}/-/issues/12#note_5`,
-    meta: { iid: 12, isMr: false, kind: 'note', noteId: 5, discussionId: 'aaaa1111' } })
-  expect(trigger.channel!.address).toEqual({ kind: 'issue', iid: '12', url: `${WEB}/-/issues/12#note_5` })
+    channel: gitlabChannel(false, 12, 'aaaa1111', `${WEB}/-/issues/12#note_5`, { note: '5' }), url: `${WEB}/-/issues/12#note_5`,
+    meta: { iid: 12, isMr: false, kind: 'note', noteId: 5, discussionId: 'aaaa1111', individual: true } })
+  // A standard comment is answered in its own discussion, which GitLab turns into a thread, and an acknowledgement reacts to it.
+  expect(trigger.channel!.address).toEqual({ kind: 'issue', iid: '12', discussion: 'aaaa1111', url: `${WEB}/-/issues/12#note_5`, note: '5' })
   // A note in a threaded discussion is answered in that discussion.
   const reply = noteTrigger(NoteSchema.parse(note(6, 'alice', 'more')), threaded, ref(34, true), AGENT)!
-  expect(reply).toMatchObject({ threads: [{ id: 'mr:34' }], channel: { thread: 'gitlab:mr:34', address: { kind: 'mr', iid: '34', discussion: 'bbbb2222' } } })
+  expect(reply).toMatchObject({ threads: [{ id: 'mr:34' }], channel: { thread: 'gitlab:mr:34', address: { kind: 'mr', iid: '34', discussion: 'bbbb2222', note: '6' } } })
   expect(reply).not.toHaveProperty('addressed')
+  expect(reply.meta).not.toHaveProperty('individual')
+  // A new Issue's or MR's acknowledgement reacts to its description; a review decision takes no reply in a discussion.
+  expect(itemTrigger(ItemSchema.parse(issue(12)), false, AGENT).channel!.address).toMatchObject({ description: 'true' })
+  const decided = noteTrigger(NoteSchema.parse(note(8, 'carol', 'approved this merge request', { system: true })), individual, ref(34, true), AGENT)!
+  expect(decided.channel!.address).toEqual({ kind: 'mr', iid: '34', url: `${WEB}/-/merge_requests/34#note_8` })
 })
 
 it('keeps Issue and MR ids apart, as their iids are separate sequences', () => {

@@ -12,7 +12,9 @@ export function ticketStage(ticket: Ticket): TicketStage {
   if (ticket.attention) return { stage: 'person', action: 'answer' }
   const assignment = latestAssignment(ticket)
   const report = assignment?.report?.state
-  if (report === 'ready') return { stage: 'person', action: 'review' }
+  // An Input delivered to the running Assignment after its ready report is new work, such as review comments, so it works.
+  const since = assignment?.state === 'running' && !!assignment.deliveredAt && !!assignment.report && assignment.deliveredAt >= assignment.report.at
+  if (report === 'ready' && !since) return { stage: 'person', action: 'review' }
   // A human follow-up after a blocked or failed report returns the ticket to the executor.
   if ((report === 'blocked' || report === 'failed') && waitsForPerson(ticket)) return { stage: 'person', action: report }
   if (!assignment || assignment.state === 'pending') return { stage: 'working', action: 'queued' }

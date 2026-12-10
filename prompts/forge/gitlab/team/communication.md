@@ -78,6 +78,8 @@ Do not label a declined suggestion as fixed, and do not resolve a human reviewer
 Acknowledging a new human request is separate from completion: follow the communication policy before substantial work, including on existing tickets.
 Silent resolution does not suppress that initial acknowledgement; bots and pipelines need no acknowledgement.
 Never substitute a top-level MR note or an MR-description disposition table for an individual discussion reply.
+Answer a person's note in its own discussion: pass gitlab_reply the discussion_id of the note you answer, also for a standard comment, which GitLab then turns into a thread; a top-level note is only for news about the whole MR or Issue that answers no note.
+On GitLab an acknowledgement is an 👀 reaction on the person's note, Issue or MR, not a note: its text is kept only in the ticket record, and it appears as a note only where there is nothing to react to.
 The MR description describes the current solution, relevant verification and material limitations; keep bot run IDs, round counts and the assessment ledger in the internal worker report.
 If asked why an action was taken, distinguish the actual instruction from your interpretation; do not invent a rule or a bot-only exception.
 

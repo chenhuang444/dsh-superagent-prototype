@@ -35,6 +35,42 @@ it('replies into the discussion of the note it answers, and on the MR when that 
     .toEqual(['merge_requests/34/discussions/abcdef12/notes', 'merge_requests/34/notes'])
 })
 
+const ack = (channel: ReturnType<typeof gitlabChannel>): OutboundMessage => ({ id: 'a1', channel, text: '收到：改按钮文字。', kind: 'acknowledgement' })
+const award = (username: string, name = 'eyes') => ({ id: 1, name, user: { username } })
+
+it('acknowledges by reacting 👀 to the person\'s note, Issue or MR, once, and posts no note', async () => {
+  const onNote = glab(commands, { 'merge_requests/34/notes/5/award_emoji': (flags: string[]) => flags.includes('POST') ? award('agent-bot') : [] })
+  expect(await sendGitlab({ commands }, ack(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('sent')
+  expect(onNote.calls.filter(call => call.flags.includes('POST'))).toEqual([{ path: 'merge_requests/34/notes/5/award_emoji', flags: ['-X', 'POST', '-f', 'name=eyes'] }])
+  vi.restoreAllMocks()
+  // A retry finds the account's reaction; another person's 👀 is not it.
+  const again = glab(commands, { 'merge_requests/34/notes/5/award_emoji': [award('carol'), award('agent-bot'), award('agent-bot', 'thumbsup')] })
+  expect(await sendGitlab({ commands }, ack(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('sent')
+  expect(again.calls.some(call => call.flags.includes('POST'))).toBe(false)
+  vi.restoreAllMocks()
+  const onIssue = glab(commands, { 'issues/12/award_emoji': (flags: string[]) => flags.includes('POST') ? award('agent-bot') : [] })
+  expect(await sendGitlab({ commands }, ack(gitlabChannel(false, 12, undefined, undefined, { description: 'true' })))).toBe('sent')
+  expect(onIssue.calls.filter(call => call.flags.includes('POST')).map(call => call.path)).toEqual(['issues/12/award_emoji'])
+})
+
+it('posts an acknowledgement as a note when there is nothing to react to, or the note is gone', async () => {
+  const bare = glab(commands, { 'merge_requests/34/notes': (flags: string[]) => flags.includes('POST') ? { id: 9 } : [] })
+  expect(await sendGitlab({ commands }, ack(gitlabChannel(true, 34)))).toBe('sent')
+  expect(bare.calls.filter(call => call.flags.includes('POST')).map(call => call.path)).toEqual(['merge_requests/34/notes'])
+  vi.restoreAllMocks()
+  const deleted = glab(commands, { 'merge_requests/34/notes/5/award_emoji': refused(404, '404 Not found'),
+    'merge_requests/34/discussions/abcdef12/notes': refused(404, '404 Discussion Not Found'),
+    'merge_requests/34/notes': (flags: string[]) => flags.includes('POST') ? { id: 9 } : [] })
+  expect(await sendGitlab({ commands }, ack(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('sent')
+  expect(deleted.calls.filter(call => call.flags.includes('POST')).map(call => call.path))
+    .toEqual(['merge_requests/34/notes/5/award_emoji', 'merge_requests/34/discussions/abcdef12/notes', 'merge_requests/34/notes'])
+  vi.restoreAllMocks()
+  // A reply is a note even where its address names a note to react to.
+  const reply = glab(commands, { 'merge_requests/34/discussions/abcdef12/notes': { id: 10 } })
+  expect(await sendGitlab({ commands }, message(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('sent')
+  expect(reply.calls.filter(call => call.flags.includes('POST')).map(call => call.path)).toEqual(['merge_requests/34/discussions/abcdef12/notes'])
+})
+
 it('answers gone for a locked Issue, and throws for other failures so the outbox retries', async () => {
   glab(commands, { 'issues/12/notes': (flags: string[]) => flags.includes('POST') ? refused(403, '403 Forbidden - Your note was not posted because the issue is locked') : [] })
   expect(await sendGitlab({ commands }, message())).toBe('gone')

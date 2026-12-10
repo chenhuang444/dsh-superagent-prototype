@@ -84,6 +84,12 @@ it('takes no `dsh plugin` command of the profile for its service', async () => {
     `${service} node node /opt/my tools/dsh --profile superagent --no-open`)
   expect(await status('superagent')).toMatchObject({ pids: [service] })
 })
+it('takes no other CLI run under the profile name, such as the Feishu Project Source\'s meegle, for its service', async () => {
+  const service = sleeper()
+  processes(`${sleeper()} node node /opt/bin/meegle --profile superagent comment list --project-key p1`,
+    `${service} node node /opt/my tools/dsh --profile superagent --no-open`)
+  expect(await status('superagent')).toMatchObject({ pids: [service] })
+})
 it('records the service PID at start, and still refuses a second instance the scan finds', async () => {
   const url = await answering()
   const pid = sleeper()

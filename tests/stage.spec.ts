@@ -21,6 +21,9 @@ describe('ticketStage', () => {
     ['answer before a failure', ticket({ attention, assignments: [reported('failed')] }), { stage: 'person', action: 'answer' }],
     ['a ready Report', ticket({ assignments: [reported('ready')] }), { stage: 'person', action: 'review' }],
     ['a ready Report of an ended Assignment', ticket({ assignments: [reported('ready', { state: 'ended' })] }), { stage: 'person', action: 'review' }],
+    // A follow-up delivered after the result, such as review comments, is new work until the worker reports or ends its turn.
+    ['a ready Report the worker got an Input after', ticket({ assignments: [reported('ready', { report: { state: 'ready', summary: '', at: 'earlier' }, deliveredAt: 'later' })] }), { stage: 'working' }],
+    ['a ready Report after the last delivered Input', ticket({ assignments: [reported('ready', { report: { state: 'ready', summary: '', at: 'later' }, deliveredAt: 'earlier' })] }), { stage: 'person', action: 'review' }],
     ['a blocked Report', ticket({ assignments: [reported('blocked')] }), { stage: 'person', action: 'blocked' }],
     ['a failed Report', ticket({ assignments: [reported('failed')] }), { stage: 'person', action: 'failed' }],
     ['a blocked Report a person answered since', ticket({ ...answered, assignments: [reportedAt('blocked')] }), { stage: 'working' }],

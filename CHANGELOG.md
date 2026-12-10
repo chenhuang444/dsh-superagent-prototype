@@ -14,15 +14,22 @@ All notable changes to dsh-superagent are recorded here. The format follows [Kee
 - GitLab setup names a project or group access token as a way to give the agent an account of its own, with no administrator: [006 Deployment](docs/006-deployment.md) and [SETUP.md](SETUP.md) describe it, and the setup questions skip commit identity and auto-merge in personal access token mode.
 - Under `dedicated`, setup reads the token's expiry date, and the GitLab card warns before it expires, as personal mode already did.
 - The GitLab card warns when the agent's account is on the allowed list and is no bot user: that is usually your own token with Identity left at `dedicated`, which drops every request you make.
+- Two example rules, **Plan changes** (`plan-change`) and **API changes** (`api-change`), start off in new settings. Turned on, they let an announcement that a plan or an interface the code uses changed, with the new version stated or linked, become work even from people off the allowed list. Existing settings keep their rules; add the two in the Policy panel to use them.
+- A rule can be of kind **Answer only** (`kind: answer`). It admits a concrete question about the project, such as whether an RPC can take a new parameter, without the implementation intent and settled target a change needs. Its Ticket researches the question and answers it in its thread, and the Ticket ends with that answer. Its worker opens no PR or MR; the host refuses one. A later request in the thread to implement is handed back and starts its own Ticket, which can name a model tier. The example rule **Questions and research** (`research`) is of this kind and starts off in new settings.
+- A ticket can change model tier while it works. A person on the allowed list asks for it on the ticket's thread, for example "换 complex-ui 深入分析", and the Executor switches with `orchestrator_model_switch`. The worker's Session uses the new model from its next step and keeps its branch, directory and history. The ticket card and page show the new tier. `default` switches back to the Executor model.
+- An answer-only ticket treats a request for a deeper analysis as its own work, so it can switch tier and go on in the same thread; only a request to implement starts another ticket.
 
 ### Changed
 
+- On GitLab, the agent answers a standard comment in that comment's discussion, as it already did for diff notes and threads, instead of with a new top-level note; GitLab turns the comment into a thread. Workers see each note's `discussion_id`, and `gitlab_reply` asks for it.
+- On GitLab, an acknowledgement is an 👀 reaction on the person's note, or on a new Issue or merge request, instead of a note. Where there is nothing to react to, it is still a note.
 - Personal mode refuses a glab signed in as a bot user, such as a project access token's, and says to use `dedicated` for it, instead of reporting that the two glabs are signed in to different accounts.
 
 ### Fixed
 
 - `orchestrator_thread_follow` refuses a Thread key its Source cannot read, such as `gitlab:100` for MR !100, and names the right form (`gitlab:mr:100`). Its description gives the deployment's forge's example instead of always `github:<number>`.
 - A subscribed GitLab or GitHub Thread whose id names no Issue, MR or PR no longer fails every polling round. The error stays on that Thread, and the Source's health stays ready and names it.
+- A Ticket whose Executor got a follow-up after its `ready` Report, such as review comments, now shows Working instead of Awaiting review until the Executor reports again or ends its turn.
 
 ## 0.2.2-rc.3 - 2026-11-26
 

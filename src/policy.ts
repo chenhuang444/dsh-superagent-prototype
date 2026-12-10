@@ -49,24 +49,36 @@ export function assessmentOutcome(assessment: Assessment, settings: Pick<Setting
   const evidence = assessment.intent_evidence ? { intent_evidence: assessment.intent_evidence } : {}
   const audit = { matches, rule_assessments: judged, direction: assessment.direction, ...evidence }
   if (assessment.decision !== 'accept') return { kind: assessment.decision, reason: assessment.reason, audit }
-  if (!directionAllowed(assessment.direction)) return { kind: 'ignore', audit, reason: { code: 'directionUnsettled' } }
+  // Work that only answers a question needs no implementation intent or settled target: only answer rules matched it.
+  const answer = matches.length > 0 && matches.every(match => enabled.find(rule => rule.id === match.rule_id)?.kind === 'answer')
+  if (!answer && !directionAllowed(assessment.direction)) return { kind: 'ignore', audit, reason: { code: 'directionUnsettled' } }
   if (!matches.length) return { kind: 'ignore', audit, reason: { code: 'noRuleMatched' } }
   if (!assessment.intent_evidence) throw new Error('Acceptance requires intent_evidence')
   const { title, scope, worktree_name: name, executor_tier: tier } = assessment
+  if (answer && !name) throw new Error('Accepted work requires a short English worktree_name')
+  const only = answer ? { answer: true as const } : {}
   if (strength === 'inferred' && settings.eval.mode !== 'auto') {
-    const proposal = { title, scope, worktree_name: name, ...tier ? { executor_tier: tier } : {} }
+    const proposal = { title, scope, worktree_name: name, ...tier ? { executor_tier: tier } : {}, ...only }
     return { kind: 'ignore', audit: { ...audit, would_accept: true, proposal }, reason: { code: 'observed', values: { text: assessment.reason } } }
   }
   return { kind: 'accept', title, scope, reason: assessment.reason, ...(assessment.acknowledgement ? { acknowledgement: assessment.acknowledgement } : {}),
-    rules: matches.map(match => match.rule_id), audit, ...(name ? { name } : {}), ...(tier ? { tier } : {}) }
+    rules: matches.map(match => match.rule_id), audit, ...(name ? { name } : {}), ...(tier ? { tier } : {}), ...only }
 }
 const DEFAULT_RULES = [
   { id: 'copy', name: 'Copy fixes', enabled: true, instruction: 'Explicit requests to correct a typo, wording, punctuation or existing translation. Preserve product promises and business meaning.' },
   { id: 'visual', name: 'Visual fixes', enabled: true, instruction: 'Explicit implementation requests for local spacing, alignment, overflow or styling, with a specified target or an objectively established existing standard/correct state to restore. Locating an element or calling it inconsistent, unattractive or hard to understand does not establish a target. Do not invent visual style, information hierarchy, rendering or interaction decisions. No redesign, new interaction or behavior. A known spacing defect does not authorize adjacent undefined restyling; assess only a clearly separable authorized scope. If direction or scope is unsettled, observe only: no acknowledgement, worker or unsolicited question.' },
+  // Off by default: a team that wants people off the allowed list to bring a changed plan or contract to the agent turns them on.
+  { id: 'plan-change', name: 'Plan changes', enabled: false, instruction: 'Someone announces that the plan of work the agent did, is doing or is asked to do changed, and states or links the updated plan, such as a revised document or design. Accept it to bring the implementation in line: read the updated plan and the earlier Ticket, merge request or code, work out what changed, and update the implementation, on the existing branch or merge request when there is one. Implement only what the updated plan settles. If the announcement states no concrete difference, or the new plan leaves a decision open, observe only: no acknowledgement, worker or unsolicited question. Ignore plan discussions that change no work of the agent.' },
+  { id: 'api-change', name: 'API changes', enabled: false, instruction: 'Someone announces a change to an API, RPC, event or data contract that code in this repository calls or implements: endpoints, methods, parameters, fields, types or error codes, with the new contract stated or linked, such as a document, schema or merge request. Accept it to adapt the code: find every caller, type and mock of the changed contract, update them and their tests to the new contract, and say in the merge request which part of the announcement each change follows. Do not change the other side of the contract, and keep the old contract working only when the announcement asks for it. If the new contract is not stated, observe only: no acknowledgement, worker or unsolicited question. Ignore announcements about contracts this repository does not use.' },
+  // Off by default: an answer rule lets people off the allowed list get questions about the project answered without asking first.
+  { id: 'research', name: 'Questions and research', enabled: false, kind: 'answer' as const, instruction: 'Someone addresses the agent with a concrete question about this project that reading its code, history or documents can answer: how something works, whether a change is feasible and what it would take, or which approach fits better, such as whether an RPC can take an optional parameter. Accept it to research and answer: read the relevant code, judge feasibility, name the files, interfaces and callers involved, compare the options with their trade-offs and risks, and recommend one. Change no code. Ignore chat, opinions and questions about other products.' },
 ]
-/** An assessment rule; its instruction may also specify PR reviewers and whether to wait for their approval. */
+/**
+ * An assessment rule; its instruction may also specify PR reviewers and whether to wait for their approval. `kind` `answer`
+ * admits a question to research and answer without changing code; a rule without it admits a change.
+ */
 export const RuleSchema = z.object({ id: RuleIdSchema, name: z.string().trim().min(1).max(LIMITS.ruleName), enabled: z.boolean(),
-  instruction: z.string().trim().min(1).max(LIMITS.ruleInstruction) }).strict()
+  kind: z.enum(['change', 'answer']).optional(), instruction: z.string().trim().min(1).max(LIMITS.ruleInstruction) }).strict()
 export type Rule = z.infer<typeof RuleSchema>
 export const RoleModelSchema = z.object({ provider: z.string().trim().min(1), model: z.string().trim().min(1), reasoningEffort: z.string().trim().min(1).optional() }).strict()
 export type RoleModel = z.infer<typeof RoleModelSchema>

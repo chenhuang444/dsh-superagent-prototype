@@ -1,6 +1,8 @@
 /** Executor Session tools for reading ticket context, acknowledging requests, managing threads, handing back out-of-scope triggers, and reporting status. */
 import { z } from 'zod'
-import { liveTicket, type EngineForExecutor, type Ticket } from '../../core/index.ts'
+import { liveTicket, tierLabel, type EngineForExecutor, type Ticket } from '../../core/index.ts'
+import { tierModel, workerSessionId } from '../../executor/dsh.ts'
+import { allowedSender } from '../../policy.ts'
 import { IM_WORDS } from '../../infra/text.ts'
 import type { Forge } from '../../forge/types.ts'
 import type { SourceContext } from '../../sources/host.ts'
@@ -13,9 +15,9 @@ import { gitlabTools } from './gitlab.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 export interface ExecutorToolsHost {
-  readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'followForContext'>
-  readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic'>
-  readonly sessions: Pick<Sessions, 'relay' | 'notify'>
+  readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'switchTier' | 'followForContext'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'replyStatus' | 'atomic' | 'settings'>
+  readonly sessions: Pick<Sessions, 'relay' | 'notify' | 'selectModel'>
   readonly resources: ResourceHost
   /** The deployment's forge, whose review rules govern claiming a reported review (a GitHub PR, a GitLab MR). */
   readonly forge: Forge
@@ -88,6 +90,35 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       execute: async args => ({ trigger_id: args.trigger_id, queued: host.engine.handback(ticketId, args.trigger_id, args.reason) }),
     }),
     tool({
+      name: 'orchestrator_model_switch',
+      description: 'Switch this ticket to another Executor model tier, or back to the default model, when a person on the allowed list asked for it on '
+        + 'this ticket\'s own threads, as the model tiers section says; the next step uses it, and the ticket keeps its branch, directory and history.',
+      schema: z.object({
+        trigger_id: z.string().min(1).describe('The person\'s message that asked for the switch.'),
+        tier: z.string().trim().min(1).describe('A configured tier name, or default for the Executor model.'),
+      }).strict(),
+      execute: async args => {
+        const settings = host.store.settings()
+        const trigger = host.store.triggers.get(args.trigger_id)
+        // A stronger model costs more: only someone who may ask for work chooses it, as an accept's tier needs the requester's word.
+        if (!trigger || !allowedSender(settings, trigger.actor)) throw new Error('Only a person on the Source\'s allowed list can switch the model; keep the current one')
+        const named = args.tier === 'default' ? undefined : settings.executor.tiers.find(item => item.name === args.tier)
+        if (args.tier !== 'default' && !named) {
+          const names = settings.executor.tiers.map(item => item.name)
+          throw new Error(`Tier ${args.tier} is not configured; the tiers are ${names.length ? `${names.join(', ')} and default` : 'none, only default'}`)
+        }
+        const tier = named ? { name: named.name, ...named.model } : undefined
+        const before = host.store.tickets.get(ticketId)?.execution?.tier
+        const switched = host.engine.switchTier(ticketId, args.trigger_id, tier)
+        const model = tier ? tierModel({ execution: { name: '', directory: '', assignment: '', tier } }) : settings.executor.model
+        if (switched && model) {
+          try { await host.sessions.selectModel(workerSessionId(ticketId), model) }
+          catch (error) { host.engine.switchTier(ticketId, args.trigger_id, before); throw error }
+        }
+        return { switched, tier: tier ? tierLabel(tier) : 'default', ...switched && !model ? { note: 'No Executor model is set; the Session keeps its model' } : {} }
+      },
+    }),
+    tool({
       name: 'orchestrator_report',
       description: 'Report progress, ready, blocked, failed or dropped, as the work and handoff sections say.',
       schema: z.object({
@@ -102,6 +133,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         const current = host.store.tickets.get(ticketId)
         if (!current || !liveTicket(current)) throw new Error('Ticket ended (PR was closed or work finished); do not resume it')
         const number = args[reviewParam] as number | null | undefined
+        if (number != null && current.mandate.answer) throw new Error(`This ticket only answers a question and changes no code; omit ${reviewParam}`)
         const { review } = host.forge
         const read = number != null ? await review.read(host.forgeContext, number, signal) : undefined
         // Claim the review, record the report, and queue the relay atomically so a rejected claim or invalid report leaves no partial state, and a recorded report always reaches the main Session.

@@ -10,13 +10,13 @@ Each open Ticket has one stage, determined by what it is waiting for. Read the t
 | --- | --- | --- |
 | person / delivery | Delivering an Input to the Executor Session failed; it is retried after 2 seconds, then after a delay that doubles up to a minute, and a success, a new Assignment or the Ticket's end clears it | Input undelivered |
 | person / answer | It has an Attention | Awaiting answer |
-| person / review | The latest Report is `ready` | Awaiting review |
+| person / review | The latest Report is `ready`, and no Input reached the running Assignment since | Awaiting review |
 | person / blocked, failed | The latest Report is `blocked` or `failed`, and no person's message reached the Ticket since | Blocked · Failed |
 | working / queued | No Assignment, or a pending one | Queued |
 | idle | The latest Report is `waiting`, or the Assignment ended | Waiting for a Trigger |
 | working | Everything else | Working |
 
-A `person` stage means the Ticket cannot continue without human input. A new human message releases a `blocked` or `failed` Ticket to its Executor, so it moves to the next matching stage, usually `working`.
+A `person` stage means the Ticket cannot continue without human input. A new human message releases a `blocked` or `failed` Ticket to its Executor, so it moves to the next matching stage, usually `working`. An Input delivered after a `ready` Report, such as a review comment, does the same, until the Executor reports again or ends its turn.
 
 An `idle` Ticket has finished its turn without an outstanding question. A Trigger on a subscribed Thread can continue it.
 
@@ -172,6 +172,9 @@ The Executor model applies only when a Session is created; an existing Session k
 The Execution settings may name model tiers, each with a name, a hint and a model. The main Session's Policy section lists them. An accept names one in `executor_tier` only when the person who asked named that tier, its model, or a description only it fits, such as "the expensive model", for this work; quoted text and the main Session's own view of the task do not count. An unknown tier refuses the accept.
 
 The ticket's Execution keeps the tier and the model it held at acceptance, and the worker's Session starts on that model in place of the Executor model; later edits of the tier leave the ticket as it started. The acknowledgement ends with the tier and its model, and the ticket card and ticket page show them. A ticket without a tier uses the Executor model.
+
+A ticket can also change tier while it works. When tiers are configured, the worker's prompt lists them and names the one the ticket runs on. A person on the Source's allowed list may ask on one of the ticket's own Threads for another tier or for the default model, for example a stronger model for a deeper analysis. The Executor then calls `orchestrator_model_switch` with that message and the tier. The host refuses a message from someone off the list, one that did not reach the ticket on its own Threads, and a tier that is not configured. The ticket records the new tier, and the worker's Session uses its model from its next step, keeping its branch, directory and history; a step already running finishes on the old model. A failed model switch leaves the tier as it was.
+
 ### Restart
 
 Running Assignments end with "host restarted" and new ones start with a recovery note that tells the Executor to check its directory, git history and GitHub before repeating any outside action, oldest Ticket first.

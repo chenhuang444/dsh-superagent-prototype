@@ -105,6 +105,12 @@ Each rule describes a kind of proactive work. The Ticket's Mandate records the m
 
 For that Ticket, a rule's process and communication requirements override the defaults. A silence rule can suppress an acknowledgement; a review rule can name the required reviewer and approval before merge. Requirements that apply to every Ticket belong in team prompt sections instead.
 
+### Answer-only rules
+
+A rule of kind `answer` admits a question instead of a change. An assessment that matches only answer rules accepts without implementation intent or a settled target, so a question that leaves a design decision open, such as whether an RPC can take an optional parameter, still qualifies. Any matched change rule keeps the usual direction checks.
+
+The Mandate records that the Ticket only answers. Its Executor researches, changes no code and answers in the Thread with a `ready` Report, which ends the Ticket. The host refuses a pull request or merge request from it. A later request in the Thread for a deeper or different analysis stays within the Ticket, which can change model tier for it, as the Execution document describes. A request to implement is beyond the Ticket: its Executor hands it back, and the main Session can accept it as a Ticket of its own on the same Thread, with a model tier if the person names one.
+
 ## Policy version
 
 Rules, accept mode and each Source's Policy form the Policy version. Every Mandate records the version under which it was accepted.

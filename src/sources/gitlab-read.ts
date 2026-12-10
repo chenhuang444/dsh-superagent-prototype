@@ -154,7 +154,8 @@ export const gitlabThreadContext: ThreadContext<unknown> = {
       return { messages: [message], body: { status: 'branch_ci', messages: [message] }, status: 'branch_ci' }
     }
     const item = `${trigger.meta.isMr === true ? 'merge_requests' : 'issues'}/${Number(trigger.meta.iid)}`
-    const threaded = trigger.channel?.address.discussion
+    // A standard comment's reply address names its discussion too, but its context is the conversation around it.
+    const threaded = trigger.meta.individual === true ? undefined : trigger.channel?.address.discussion
     if (threaded) {
       const web = await commands.gitlab(ItemSchema, item)
       const messages = discussionMessages(await discussion(commands, item, threaded), web.web_url, note => `${web.web_url}#note_${note.id}`, identityOf(commands))

@@ -39,6 +39,7 @@ export function EvalStatus({ filter, window, paused }: { filter: DecisionFilter;
 }
 
 type Rule = Settings['policy']['rules'][number]
+const RULE_KINDS = ['change', 'answer'] as const
 function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: {
   rule: Rule; expanded: boolean; onToggle: () => void; onChange: (rule: Rule) => void; onDuplicate: () => void; onRemove: () => void
 }) {
@@ -51,6 +52,11 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
       <div className="dt-rule-body">
         <Field label={t('ruleName')}><Input value={rule.name} required maxLength={LIMITS.ruleName} onChange={event => onChange({ ...rule,
           name: event.target.value })} /></Field>
+        <Field label={t('ruleKind')} hint={t('ruleKindHint')}>
+          <SegmentedControl label={t('ruleKind')} value={rule.kind ?? 'change'} options={RULE_KINDS.map(kind => ({ value: kind,
+            label: t(`ruleKind.${kind}`) }))} onChange={kind => { const { kind: _kind, ...rest } = rule
+            onChange(kind === 'answer' ? { ...rest, kind } : rest) }} />
+        </Field>
         <Field label={t('ruleInstruction')}>
           <textarea className="dt-textarea" rows={4} required maxLength={LIMITS.ruleInstruction} value={rule.instruction}
             placeholder={t('ruleInstructionPlaceholder')}

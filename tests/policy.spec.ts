@@ -346,6 +346,32 @@ describe('rule judgements', () => {
     const once = { ...assessment, rule_assessments: [assessment.rule_assessments[0]!, { rule_id: 'visual', matched: false, reason: 'no colors' }] }
     expect(assessmentOutcome(once, parsed, 'inferred')).toMatchObject({ kind: 'accept', rules: ['copy'] })
   })
+  it('gives new settings the plan change, API change and research rules switched off, so an assessment judges only the others', () => {
+    const { rules } = SettingsSchema.parse({ eval: { mode: 'auto' } }).policy
+    expect(rules.map(rule => [rule.id, rule.enabled])).toEqual([['copy', true], ['visual', true], ['plan-change', false], ['api-change', false],
+      ['research', false]])
+    expect(rules.find(rule => rule.id === 'research')!.kind).toBe('answer')
+    const direction = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
+    const assessment = { decision: 'accept' as const, direction, title: 'Fix', scope: 'small', reason: 'asked', intent_evidence: 'quote',
+      rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }, { rule_id: 'visual', matched: false, reason: 'no' }] }
+    expect(assessmentOutcome(assessment, SettingsSchema.parse({ eval: { mode: 'auto' } }), 'inferred')).toMatchObject({ kind: 'accept', rules: ['copy'] })
+  })
+  it('accepts a question under answer rules alone without implementation intent, and keeps change rules to a settled direction', () => {
+    const parsed = SettingsSchema.parse({ eval: { mode: 'auto' }, policy: { rules: [{ id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
+      { id: 'research', name: 'Research', enabled: true, kind: 'answer', instruction: 'Answer questions.' }] } })
+    const open = { implementation_requested: false, target_basis: 'undetermined', requires_design_decision: true, evidence: 'asks whether an RPC can take a duration' }
+    const judged = (copy: boolean, research: boolean) => [{ rule_id: 'copy', matched: copy, reason: 'r' }, { rule_id: 'research', matched: research, reason: 'r' }]
+    const assessment = { decision: 'accept' as const, direction: open, title: 'Duration parameter', scope: 'feasibility', reason: 'asked',
+      intent_evidence: 'quote', worktree_name: 'rpc-duration', rule_assessments: judged(false, true) }
+    expect(assessmentOutcome(assessment, parsed, 'inferred')).toMatchObject({ kind: 'accept', rules: ['research'], answer: true, name: 'rpc-duration' })
+    expect(assessmentOutcome({ ...assessment, rule_assessments: judged(true, true) }, parsed, 'inferred'))
+      .toMatchObject({ kind: 'ignore', reason: { code: 'directionUnsettled' } })
+    const observed = { ...parsed, eval: { ...parsed.eval, mode: 'observe' as const } }
+    expect(assessmentOutcome(assessment, observed, 'inferred')).toMatchObject({ kind: 'ignore', audit: { would_accept: true, proposal: { answer: true } } })
+    expect(() => assessmentOutcome({ ...assessment, worktree_name: undefined }, parsed, 'inferred')).toThrow('worktree_name')
+    const settled = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
+    expect(assessmentOutcome({ ...assessment, direction: settled, rule_assessments: judged(true, false) }, parsed, 'inferred')).not.toHaveProperty('answer')
+  })
 })
 describe('policy effects', () => {
   const scope = () => ({ scope: () => ({ listened: true as const, observed: true }) })

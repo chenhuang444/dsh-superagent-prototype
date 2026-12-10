@@ -130,6 +130,8 @@ export interface Mandate {
   basis: MandateBasis
   actor: ActorRef
   scope: string
+  /** Accepted only under answer rules: the ticket researches and answers a question and changes no code. */
+  answer?: true
 }
 
 /** Active trigger evaluation on a thread; at most one exists per thread. */

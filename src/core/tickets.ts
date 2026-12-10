@@ -2,7 +2,7 @@
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
 import { latestAssignment, latestReport, liveTicket, readUntil, runningAssignment, settled, threadKey, tierLabel, waitsForPerson } from './model.ts'
-import type { Assignment, ChannelRef, Evaluation, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
+import type { Assignment, ChannelRef, Evaluation, ExecutionTier, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
   Trigger, TriggerDisposition } from './model.ts'
 import type { AssessmentOutcome } from './ports.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
@@ -414,6 +414,25 @@ export class Tickets extends EnginePart {
     const thread = this.thread(ref)
     thread.context = [...thread.context ?? [], ticketId]
     this.repo.threads.save(thread)
+    return true
+  }
+  /**
+   * Switch an open ticket's Executor to model tier `tier`, or back to the Executor model without one, which a person asked
+   * for in Trigger `triggerId` on one of its own Threads; its worker's Session takes the model from its next step.
+   * @returns whether the tier changed: false when the ticket already runs on it.
+   * @throws UserError when the ticket is unknown, ended or has no Execution, or the Trigger is not a person's message that reached it.
+   */
+  switchTier(ticketId: string, triggerId: string, tier: ExecutionTier | undefined): boolean {
+    const ticket = this.require(ticketId)
+    if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    const trigger = this.repo.triggers.get(triggerId)
+    // Only a person's message on one of the ticket's own Threads, not one followed for context, can ask for it.
+    if (!trigger?.human || !ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === triggerId)
+      || !this.reaches(ticket, trigger, false)) throw new UserError('tierNotAsked')
+    if (!ticket.execution) throw new UserError('tierNoExecution')
+    if (JSON.stringify(ticket.execution.tier) === JSON.stringify(tier)) return false
+    const { tier: _tier, ...execution } = ticket.execution
+    this.repo.tickets.save({ ...ticket, execution: tier ? { ...execution, tier } : execution, updatedAt: this.now() })
     return true
   }
   /** Subscribe a ticket to a Thread; later Triggers on it reach the ticket as Inputs, as the ticket's own once it was for context. */

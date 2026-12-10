@@ -105,6 +105,16 @@ it('opens an MR only from the ticket\'s branch, signs its description, and retur
   h.store.close()
 })
 
+it('opens no MR for a ticket that only answers a question', async () => {
+  const h = setup()
+  const base = h.store.tickets.get('t1')!
+  h.store.tickets.save({ ...base, mandate: { ...base.mandate, answer: true } })
+  const calls = glab(h.commands, {})
+  await expect(h.run('gitlab_mr_create', { source_branch: 'agent/fix-1', title: 'Fix', description: 'Fixes the margin.' })).rejects.toThrow('opens no MR')
+  expect(calls.reads).toEqual([])
+  h.store.close()
+})
+
 it('updates an MR the ticket follows, re-signing its description and naming reviewers by id, and closes only one it opened', async () => {
   const h = setup()
   const calls = glab(h.commands, {

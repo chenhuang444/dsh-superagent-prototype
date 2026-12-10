@@ -40,7 +40,8 @@ def stopped(profile):
 
 
 def serves(args, profile):
-    """Return whether command-line arguments belong to the main DSH service process for `profile`."""
+    """Return whether command-line arguments belong to the main DSH service process for `profile`; another CLI run under the
+    same profile name, such as the Feishu Project Source's `node …/meegle --profile superagent …`, does not."""
     words, matched, value = [], False, False
     for word in args[1:]:
         if value:
@@ -51,7 +52,9 @@ def serves(args, profile):
             matched = True
         elif not word.startswith('-'):
             words.append(word)
-    return matched and 'plugin' not in words
+    program = Path(args[0]).name == 'dsh' if args else False
+    program = program or any(Path(word).name == 'dsh' for word in words)
+    return matched and program and 'plugin' not in words
 
 
 def ps(*options, check=False):

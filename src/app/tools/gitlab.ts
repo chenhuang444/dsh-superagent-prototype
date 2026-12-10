@@ -126,7 +126,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       schema: z.object({
         kind: z.enum(['issue', 'mr']),
         iid: Iid,
-        discussion_id: Discussion.optional().describe('The discussion to reply in, as its notes\' reply_to shows; omit for a top-level note.'),
+        discussion_id: Discussion.optional().describe('The discussion of the note you answer, as its trigger\'s discussion_id or its notes\' reply_to shows, also for a standard comment; omit only for a top-level note that answers no note.'),
         text: Text(20_000).describe('Markdown.'),
       }).strict(),
       execute: async (args, signal) => {
@@ -165,6 +165,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       }).strict(),
       execute: async (args, signal) => {
         const scope = scopeOf(ctx, ticketId)
+        if (scope.ticket.mandate.answer) throw new Error('This ticket only answers a question and changes no code; it opens no MR')
         if (!ticketBranch(scope.ticket, args.source_branch)) {
           throw new Error(`An MR of this ticket comes from a branch whose last path segment is ${scope.ticket.execution?.name ?? 'the ticket\'s name'}`)
         }
