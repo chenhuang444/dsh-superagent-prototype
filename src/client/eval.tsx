@@ -201,8 +201,9 @@ function PolicyBlock() {
           text={t('policyVersionHint')} />
       </p>
       <Section title={t('rules')} hint={t('rulesHint')} action={<span className="dt-actions">
-        <DefaultRules rules={policy.rules} defaults={defaultRules} onAdd={rule => insert(rule, policy.rules.length)}
-          onReset={preset => edit({ rules: policy.rules.map(rule => rule.id === preset.id ? { ...preset, enabled: rule.enabled } : rule) })} />
+        {/* A host started before this panel was built sends no default rules; offer none rather than crash the page. */}
+        {defaultRules?.length ? <DefaultRules rules={policy.rules} defaults={defaultRules} onAdd={rule => insert(rule, policy.rules.length)}
+          onReset={preset => edit({ rules: policy.rules.map(rule => rule.id === preset.id ? { ...preset, enabled: rule.enabled } : rule) })} /> : null}
         <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={add}>{t('addRule')}</Button></span>}>
         {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
           expanded={expanded.has(rule.id)}

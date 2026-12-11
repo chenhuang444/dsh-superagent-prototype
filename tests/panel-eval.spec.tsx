@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The Eval status and settings.
 import { act } from 'react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
@@ -133,6 +133,22 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
   await click(zh.save)
   expect(server.settings.policy.rules.map(rule => [rule.id, rule.name, rule.enabled, rule.kind])).toEqual([['copy', 'Copy fixes', true, undefined],
     ['research', 'Questions and research', false, 'answer']])
+})
+
+it('shows the Policy without the default rules button when a host started before this panel sends none', async () => {
+  const fetch = globalThis.fetch
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const response = await fetch(url, init)
+    if (!url.endsWith('/settings') || (init?.method ?? 'GET') !== 'GET') return response
+    const { defaultRules: _rules, ...rest } = JSON.parse(await response.text()) as Record<string, unknown>
+    return Response.json(rest)
+  })
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  expect(all('.dt-rule').length).toBeGreaterThan(0)
+  expect(all('.dt-section-title button').some(button => button.textContent?.startsWith(zh.defaultRules))).toBe(false)
+  expect(text()).toContain(zh.addRule)
 })
 
 it('shows the current Policy version once, explains what makes it up, and opens a Mandate\'s version in the Policy history', async () => {
