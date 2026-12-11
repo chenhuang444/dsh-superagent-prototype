@@ -30,6 +30,8 @@ function scopeOf(meta: Record<string, unknown>): Scope | undefined {
   return meta.kind === 'note' || meta.kind === 'diff' || meta.kind === 'review' ? 'comments' : undefined
 }
 const USERNAME = '[A-Za-z0-9_.\\-]+'
+// A bot entry may use `*` for any run of characters, as in project_12_bot_*, but must keep a letter or digit so it never lists every bot.
+const BOT_PATTERN = '[A-Za-z0-9_.\\-*]*[A-Za-z0-9][A-Za-z0-9_.\\-*]*'
 /** GitLab's Maintainer role. */
 const MAINTAINER = 40
 /** An Issue's or MR's Thread id: `issue:<iid>` or `mr:<iid>`. */
@@ -85,12 +87,13 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
   },
   policy: {
     schema: z.object({ allowed: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_.-]+$/) }).strict()).default([]),
-      bots: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_.-]+$/) }).strict()).optional() }).strict(),
+      bots: z.array(z.object({ id: z.string().regex(new RegExp(`^${BOT_PATTERN}$`), 'A username, where * stands for any characters, with at least one letter or digit') })
+        .strict()).optional() }).strict(),
     fields: [{ key: 'allowed', type: 'rows', label: { zh: '能发起工作的 GitLab 账号', en: 'GitLab accounts that may originate work' },
       columns: [{ key: 'id', type: 'text', label: { zh: '用户名', en: 'Username' }, pattern: USERNAME }] },
     { key: 'bots', type: 'rows', label: { zh: '评论可以成为候选的机器人', en: 'Bots whose comments may become candidates' },
-      hint: { zh: '名单里的机器人账号（例如项目访问令牌的 project_12_bot_…）的评论在来源收到时成为推断的候选，交给评估：评论 @ 了智能体，或者打开了“接收项目里的评论”。它们不能发起明确的请求，也不能停止工单；其他机器人的评论不接收。', en: 'A comment of a bot account on this list, such as a project access token\'s project_12_bot_…, becomes an inferred candidate for an assessment when the Source receives it: when it mentions the agent, or with Receive comments in the project on. Such a comment never makes an explicit request or stops a ticket; other bots\' comments are not admitted.' },
-      columns: [{ key: 'id', type: 'text', label: { zh: '用户名', en: 'Username' }, pattern: USERNAME }] }],
+      hint: { zh: '名单里的机器人账号的评论在来源收到时成为推断的候选，交给评估：评论 @ 了智能体，或者打开了“接收项目里的评论”。它们不能发起明确的请求，也不能停止工单；其他机器人的评论不接收。用户名里的 * 匹配任意字符，例如 project_12_bot_* 匹配这个项目访问令牌每次生成的机器人账号；至少要有一个字母或数字，不能只写 *。', en: 'A comment of a bot account on this list becomes an inferred candidate for an assessment when the Source receives it: when it mentions the agent, or with Receive comments in the project on. Such a comment never makes an explicit request or stops a ticket; other bots\' comments are not admitted. A * in a username matches any characters: project_12_bot_* matches every bot account that project\'s access tokens create. An entry needs at least one letter or digit, so * alone is not allowed.' },
+      columns: [{ key: 'id', type: 'text', label: { zh: '用户名', en: 'Username' }, pattern: BOT_PATTERN }] }],
     explicit: { zh: '名单里的账号在 Issue、MR 或评论里 @ 智能体的账号；用本人账号时是在行首写触发词加冒号。', en: 'An account on the list mentions the agent\'s account in an Issue, a merge request or a comment; with an own account, writes the trigger word and a colon at a line start.' },
     rows(stored) {
       const config = GitlabConfigSchema.partial().parse(stored)

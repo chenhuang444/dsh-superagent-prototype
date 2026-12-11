@@ -17,4 +17,9 @@ export function checkedImText(text: string): string {
 export const fill = (template: string, values: Record<string, string>): string => template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? '')
 /** Case-insensitive comparison for GitHub logins and repository names. */
 export const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+/** Case-insensitive match of `name` against `pattern`, where each `*` stands for any run of characters, possibly empty. */
+export function nameMatches(pattern: string, name: string): boolean {
+  if (!pattern.includes('*')) return sameName(pattern, name)
+  return new RegExp(`^${pattern.split('*').map(escapeRegExp).join('.*')}$`, 'is').test(name)
+}
 export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

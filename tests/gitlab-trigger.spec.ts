@@ -102,6 +102,15 @@ it('scopes Triggers onto the admission rows the observe switches open', () => {
   expect(gitlabKind.policy!.rows!({}).map(row => row.id)).toEqual(['issues', 'merge_requests', 'comments', 'ci'])
   expect(() => gitlabKind.policy!.schema.parse({ allowed: [{ id: 'alice.smith_2' }], bots: [{ id: 'project_42_bot_x' }] })).not.toThrow()
   expect(() => gitlabKind.policy!.schema.parse({ allowed: [{ id: 'alice smith' }] })).toThrow()
+  // A bot entry may use * for any characters, but needs a letter or digit, so no entry lists every bot; people's entries take no *.
+  const bots = (id: string) => () => gitlabKind.policy!.schema.parse({ bots: [{ id }] })
+  for (const id of ['project_61_bot_*', '*_bot', 'project_*_bot_*']) expect(bots(id)).not.toThrow()
+  for (const id of ['*', '**', '*_*', '*.-*', 'bot *']) expect(bots(id)).toThrow()
+  expect(() => gitlabKind.policy!.schema.parse({ allowed: [{ id: 'alice*' }] })).toThrow()
+  const column = gitlabKind.policy!.fields.find(field => field.key === 'bots')!
+  const pattern = column.type === 'rows' && column.columns[0]!.type === 'text' ? column.columns[0]!.pattern! : ''
+  // The panel checks the field with the same pattern, compiled as a browser compiles an input's pattern attribute.
+  expect(['project_61_bot_*', '*'].map(id => new RegExp(`^(?:${pattern})$`, 'v').test(id))).toEqual([true, false])
 })
 
 it('gives a ticket from an MR its iid and head ref, and leaves the Issue variable empty', () => {

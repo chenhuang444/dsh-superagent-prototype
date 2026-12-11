@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, type Settings } from '../src/policy.ts'
+import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, listedBot, type Settings } from '../src/policy.ts'
 import type { MandateBasis } from '../src/core/index.ts'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
@@ -468,6 +468,22 @@ describe('bots and events without a sender', () => {
     expect(setup(settings).policy.revalidate(mandate)).toBe(true)
     expect(setup(observing({ observeComments: true }, { bots: [] })).policy.revalidate(mandate)).toBe(false)
     expect(setup({ ...settings, eval: { ...settings.eval, mode: 'observe' } }).policy.revalidate(mandate)).toBe(false)
+  })
+  it('finds a bot by an entry whose * stands for any characters, preferring an exact entry, and matches the whole name', () => {
+    const settings = SettingsSchema.parse({ policy: { sources: { gitlab: { allowed: [], bots: [{ id: 'project_61_bot_*' },
+      { id: 'Release_Bot' }, { id: '*-ci-bot' }] } } } })
+    const bot = (id: string) => listedBot(settings, { source: 'gitlab', id })?.id
+    expect(bot('project_61_bot_9f2c1a')).toBe('project_61_bot_*')
+    expect(bot('PROJECT_61_BOT_x')).toBe('project_61_bot_*')
+    expect(bot('project_61_bot_')).toBe('project_61_bot_*')
+    expect(bot('release_bot')).toBe('Release_Bot')
+    expect(bot('web-ci-bot')).toBe('*-ci-bot')
+    // The pattern covers the whole name, and its other characters, such as the dot of a name, are literal.
+    expect(bot('project_610_bot_x')).toBeUndefined()
+    expect(bot('xproject_61_bot_x')).toBeUndefined()
+    expect(bot('web-ci-bot-2')).toBeUndefined()
+    expect(listedBot(SettingsSchema.parse({ policy: { sources: { gitlab: { allowed: [], bots: [{ id: 'a.b' }] } } } }),
+      { source: 'gitlab', id: 'axb' })).toBeUndefined()
   })
   it('admits the default branch\'s CI through its row once observed and set, and never a PR\'s CI', () => {
     const admission = { ci: { unlistedUnaddressed: 'inferred' } }
