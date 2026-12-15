@@ -111,7 +111,8 @@ export function environmentSection(config: PromptConfig, variables: Variable[] |
 export function policySection(settings: Settings, config: PromptConfig = defaultPrompts()): { key: string; text: string } {
   const line = (text: string) => text.replace(/\s*\n\s*/g, ' ')
   const rules = settings.policy.rules.filter(rule => rule.enabled)
-    .map(({ id, name, instruction, kind }) => `- ${line(name)} (${id}${kind === 'answer' ? ', answer' : ''}): ${line(instruction)}`)
+    .map(({ id, name, instruction, kind, matchIsRequest }) => `- ${line(name)} (${id}${kind === 'answer' ? ', answer'
+      : matchIsRequest ? ', match is the request' : ''}): ${line(instruction)}`)
   const part = rules.length ? 'runtime/policy' : 'runtime/policy/none'
   const text = fill(builtIn(config, part), { version: policyVersion(settings), mode: settings.eval.mode, rules: rules.join('\n') })
   return { key: part, text: text + tierLines(settings) }

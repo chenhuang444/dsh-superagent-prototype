@@ -5,3 +5,4 @@ lib/
 coverage/
 .agents/memory/
 __pycache__/
+.DS_Store

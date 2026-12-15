@@ -108,6 +108,8 @@ export interface PanelServer {
   form?: ConfigForm<Record<string, unknown>> | undefined
   opened: string[]
   dropped: DroppedReply[]
+  /** The day's Decisions held although a rule matched, which the overview counts. */
+  blocked: number
   failing: Extract<Problem, { kind: 'outgoing' }>['outgoing'][]
   /** The ticket directories `GET workspaces` lists, before its filter. */
   workspaces: WorkspaceRow[]
@@ -203,7 +205,7 @@ const overviewView = (): ApiResponse<'GET overview'> => {
       ...Object.values(server.settings.policy.sources).some(part => part.allowed.length) ? [] : [{ kind: 'no-allowed' as const }],
       ...server.failing.map(outgoing => ({ kind: 'outgoing' as const, outgoing }))],
     person: server.person, executor: { running: 2, queued: 0, maxWorkers: server.settings.executor.maxWorkers, idle: 1 },
-    flow: { received: 12, filtered: 2, triggers: 10, judged: 5, accepted: 1, evaluating: 0,
+    flow: { received: 12, filtered: 2, triggers: 10, judged: 5, accepted: 1, blocked: server.blocked, evaluating: 0,
       dropped: server.dropped.filter(item => item.dropped.at >= dayAgo()).length },
     policyVersion: 'abcdef1234567890',
   }
@@ -254,7 +256,7 @@ function initial(): PanelServer {
     en: 'Feishu message' } }
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
-    health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
+    health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], blocked: 0, failing: [],
     setup: { machine: MACHINE, problem: null, feishuProblem: null, meegoProblem: null,
       accounts: { repository: 'acme/widgets', agent: 'agent-bot', forge: { kind: 'github', login: 'agent-bot', repository: 'acme/widgets', web: 'https://github.com' }, feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
         name: 'Widgets Bot' } } },

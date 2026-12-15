@@ -188,7 +188,10 @@ function routes(runtime: HttpHost): Routes {
     'GET decisions': ({ query }) => {
       const { kind, window, offset, limit } = DecisionsQuery.parse(query)
       const since = window ? new Date(Date.now() - 86_400_000).toISOString() : ''
-      return decisionList(views(runtime), kind.split(',').filter(Boolean), offset, limit, since)
+      // `blocked` names no stored kind: it selects the ignores the host recorded although a rule matched.
+      const kinds = kind.split(',').filter(Boolean)
+      const blocked = kinds.includes('blocked')
+      return decisionList(views(runtime), blocked ? ['ignore'] : kinds, offset, limit, since, blocked)
     },
     'POST decisions/:id/dismiss': ({ params }) => { runtime.engine.dismiss(params.id); return { dismissed: true } },
     'GET tickets': ({ query }) => {

@@ -142,7 +142,7 @@ Trigger and Thread `meta` belong to the Source. The core does not interpret them
 - `revalidate(mandate)` checks whether an existing Mandate still holds.
 - `admitsInferred(rules)` permits proactive acceptance only in auto mode with enabled matching rules.
 
-`assessmentOutcome(assessment, settings, strength)` converts the model's assessment to an Engine outcome. It requires a judgement for every enabled rule, settled direction, a matching rule and evidence of intent. Outside auto mode, an inferred accept becomes a “would accept” record.
+`assessmentOutcome(assessment, settings, strength)` converts the model's assessment to an Engine outcome. It requires a judgement for every enabled rule, settled direction, a matching rule and evidence of intent. Matches of answer rules alone need no direction, and matches whose change rules all make the match the request (`matchIsRequest`) need no `implementation_requested`. Outside auto mode, an inferred accept becomes a “would accept” record. A matched accept without settled direction becomes an ignore with `directionUnsettled`, which views call `blocked`.
 
 `policyEffects(tickets, old, now, scope)` identifies which open Tickets a change affects and how. `Engine.policyChanged` notifies only those Tickets. `policyVersion` hashes rules, accept mode and the Sources' Policy parts, including bot lists.
 

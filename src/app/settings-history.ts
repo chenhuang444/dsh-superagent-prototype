@@ -6,7 +6,7 @@ import type { Store, SettingsVersion } from './store.ts'
 
 type SourceSettings = SettingsVersion['settings']['sources'][string]
 /** Change codes localized by the web panel as `change.<code>`. */
-export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction' | 'ruleKind' | 'ruleEnabled' | 'ruleDisabled' | 'ruleRemoved'
+export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction' | 'ruleKind' | 'ruleMatchIsRequest' | 'ruleEnabled' | 'ruleDisabled' | 'ruleRemoved'
   | 'sourceEnabled' | 'sourceDisabled' | 'sourceField' | 'sourceRowsAdded' | 'sourceRowsRemoved' | 'sourceRowsChanged' | 'sourceAdmission'
   | 'mode' | 'timeout' | 'evalModel' | 'executorModel' | 'executorTiers' | 'maxWorkers' | 'paused' | 'resumed' | 'executionDirectory' | 'prepareCommand'
   | 'cleanupCommand' | 'retentionDays' | 'blockedCommands' | 'evalTools' | 'executorTools'
@@ -52,6 +52,7 @@ function settingsChanges(before: SettingsVersion['settings'], after: SettingsVer
     if (old.name !== rule.name) changes.push({ code: 'ruleRenamed', from: old.name, to: rule.name })
     if (old.instruction !== rule.instruction) changes.push({ code: 'ruleInstruction', name: rule.name })
     if ((old.kind ?? 'change') !== (rule.kind ?? 'change')) changes.push({ code: 'ruleKind', name: rule.name })
+    if (!!old.matchIsRequest !== !!rule.matchIsRequest) changes.push({ code: 'ruleMatchIsRequest', name: rule.name, to: !!rule.matchIsRequest })
     if (old.enabled !== rule.enabled) changes.push({ code: rule.enabled ? 'ruleEnabled' : 'ruleDisabled', name: rule.name })
   }
   for (const rule of before.policy.rules) if (!after.policy.rules.some(item => item.id === rule.id)) changes.push({ code: 'ruleRemoved', name: rule.name })

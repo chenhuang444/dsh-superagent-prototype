@@ -37,6 +37,7 @@ Every decision, including ignore and unavailable, must provide direction: implem
 Evidence must identify the source statements and any established target/reference; do not invent evidence to make the booleans pass.
 Accept only when implementation was requested, target_basis is specified or existing-standard, and no product/design decision remains.
 A rule marked answer in the Policy section admits a question rather than a change: it needs a concrete question about this project addressed to the agent, not implementation intent or a settled target, so an open design decision does not bar it; record direction as it is, and the host accepts when only answer rules match.
+A rule marked match is the request makes its own match the request, such as a bug filed into a watched view: it needs no one to ask for the work, so record implementation_requested as the discussion shows it and the host does not require it when only such rules match among change rules; the target must still be settled and no product/design decision may remain.
 An answer ticket researches and replies without changing code; its acknowledgement says what will be looked into, and a later request in the thread to implement starts its own ticket.
 These declarations are your semantic judgments, not proof supplied by the schema.
 

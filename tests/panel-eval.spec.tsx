@@ -119,8 +119,8 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
-  // The button counts the default rules that are missing or differ: all five here.
-  await click(find(`${zh.defaultRules} 5`, '.dt-section-title button'))
+  // The button counts the default rules that are missing or differ: all six here.
+  await click(find(`${zh.defaultRules} 6`, '.dt-section-title button'))
   const row = (id: string) => all('.dt-default').find(item => item.textContent?.includes(id))!
   // The fixture's copy rule shares the default's ID with its own name and condition; the others are not added.
   expect(row('copy').textContent).toContain('与默认不同：名称、接单条件')
@@ -129,10 +129,42 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
   expect(row('copy').textContent).toContain(zh.defaultRuleSame)
   expect(row('copy').querySelector('button')).toBeNull()
   await click(row('research').querySelector('button')!)
+  expect(row('bug-triage').textContent).toContain(zh.ruleMatchIsRequest)
+  await click(row('bug-triage').querySelector('button')!)
   await click(find(zh.close, '.dt-modal-footer button'))
   await click(zh.save)
-  expect(server.settings.policy.rules.map(rule => [rule.id, rule.name, rule.enabled, rule.kind])).toEqual([['copy', 'Copy fixes', true, undefined],
-    ['research', 'Questions and research', false, 'answer']])
+  expect(server.settings.policy.rules.map(rule => [rule.id, rule.name, rule.enabled, rule.kind, rule.matchIsRequest])).toEqual([
+    ['copy', 'Copy fixes', true, undefined, undefined], ['research', 'Questions and research', false, 'answer', undefined],
+    ['bug-triage', 'Bug triage', false, undefined, true]])
+})
+
+it('marks a change rule\'s match as the request with a checkbox an answer rule does not show, and saves it', async () => {
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await click(all('.dt-rule .dt-disclosure-row, .dt-rule button').find(button => button.closest('.dt-rule') && !button.classList.contains('dt-switch'))!)
+  const box = () => document.querySelector<HTMLInputElement>('.dt-rule .dt-check input')
+  expect(box()!.checked).toBe(false)
+  await click(box()!)
+  await click(zh.save)
+  expect(server.settings.policy.rules[0]).toMatchObject({ id: 'copy', matchIsRequest: true })
+  await click(zh['ruleKind.answer'])
+  expect(box()).toBeNull()
+  await click(zh.save)
+  expect(server.settings.policy.rules[0]).toMatchObject({ kind: 'answer' })
+  expect(server.settings.policy.rules[0]).not.toHaveProperty('matchIsRequest')
+})
+
+it('counts the day\'s Decisions that matched a rule but were held, and lists them under their own filter', async () => {
+  server.blocked = 1
+  await mount()
+  const stat = all('.dt-stat').find(item => item.querySelector('.dt-stat-label')?.textContent === zh.flowBlockedLabel)!
+  expect(stat.textContent).toContain('1')
+  await click(stat.querySelector('button')!)
+  expect(tab(zh['tab.eval']).getAttribute('aria-selected')).toBe('true')
+  expect(server.requests.some(request => request.path === 'decisions?limit=30&kind=blocked&window=24h')).toBe(true)
+  expect(all('.dt-filters button').some(button => button.textContent === zh['decisionFilter.blocked']
+    && button.getAttribute('aria-pressed') !== 'false')).toBe(true)
 })
 
 it('shows the Policy without the default rules button when a host started before this panel sends none', async () => {

@@ -50,8 +50,13 @@ const DECISION_MARKS: Record<Outcome, Omit<Mark, 'label'>> = {
   accept: { dot: 'done', icon: 'decision', tone: 'success' }, reopen: { dot: 'done', icon: 'refresh', tone: 'success' },
   stop: { dot: 'idle', icon: 'stop', tone: 'danger' }, ignore: { dot: 'idle', icon: 'dismiss', tone: 'neutral' },
   unavailable: { dot: 'warning', icon: 'alert', tone: 'warning' }, wouldAccept: { dot: 'idle', icon: 'dismiss', tone: 'warning' },
+  blocked: { dot: 'warning', icon: 'alert', tone: 'warning' },
 }
-/** Maps a Decision outcome to its visual mark, distinguishing `wouldAccept` (an ignore that observe mode would have accepted). */
+/**
+ * Maps a Decision outcome to its visual mark, distinguishing `wouldAccept` (an ignore that observe mode would have accepted) and
+ * `blocked` (an ignore the host recorded although a rule matched).
+ */
 export function decisionMark(t: T, outcome: Outcome): Mark {
-  return { ...DECISION_MARKS[outcome], label: outcome === 'wouldAccept' ? t('wouldAccept') : valueLabel(t, 'decision', outcome) }
+  return { ...DECISION_MARKS[outcome], label: outcome === 'wouldAccept' || outcome === 'blocked' ? t(outcome) : valueLabel(t, 'decision',
+    outcome) }
 }

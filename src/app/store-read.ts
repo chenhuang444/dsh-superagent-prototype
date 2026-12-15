@@ -3,6 +3,13 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { Decision, Thread, Trigger } from '../core/index.ts'
 import type { Dropped, Receipt, TimelinePlace } from './store.ts'
 
+/**
+ * SQL condition for a blocked Decision of `decision d`: the main Session accepted on a matched rule, and the host recorded
+ * ignore because no settled direction came with it (`directionUnsettled`).
+ */
+const BLOCKED = `json_extract(d.value, '$.kind') = 'ignore' AND json_array_length(json_extract(d.value, '$.audit.matches')) > 0
+  AND EXISTS (SELECT 1 FROM json_each(json_extract(d.value, '$.reason')) r WHERE json_extract(r.value, '$.code') = 'directionUnsettled')`
+
 export function storeReads(db: DatabaseSync) {
   const values = <T>(sql: string, ...parameters: SQLInputValue[]): T[] => db.prepare(sql).all(...parameters).map(row => JSON.parse(String(row.value)) as T)
   return {
@@ -19,11 +26,12 @@ export function storeReads(db: DatabaseSync) {
    * Counts triggers arriving at or after `since` that passed source filtering and reached a decision,
    * and how many accept/reopen decisions those same arrivals produced.
    */
-  flow: (since: string): { judged: number; accepted: number } => {
+  flow: (since: string): { judged: number; accepted: number; blocked: number } => {
     const passed = "t.at >= ? AND NOT EXISTS (SELECT 1 FROM disposition s WHERE s.id = t.id AND json_extract(s.value, '$.filtered') IS NOT NULL)"
     const judged = db.prepare(`SELECT COUNT(DISTINCT t.id) AS n FROM decision d, json_each(json_extract(d.value, '$.triggerIds')) j JOIN trigger t ON t.id = j.value WHERE ${passed}`).get(since)
     const accepted = db.prepare(`SELECT COUNT(DISTINCT d.id) AS n FROM decision d, json_each(json_extract(d.value, '$.triggerIds')) j JOIN trigger t ON t.id = j.value WHERE json_extract(d.value, '$.kind') IN ('accept', 'reopen') AND t.at >= ?`).get(since)
-    return { judged: Number(judged?.n ?? 0), accepted: Number(accepted?.n ?? 0) }
+    const blocked = db.prepare(`SELECT COUNT(DISTINCT d.id) AS n FROM decision d, json_each(json_extract(d.value, '$.triggerIds')) j JOIN trigger t ON t.id = j.value WHERE ${BLOCKED} AND t.at >= ?`).get(since)
+    return { judged: Number(judged?.n ?? 0), accepted: Number(accepted?.n ?? 0), blocked: Number(blocked?.n ?? 0) }
   },
   triggers: (options: { source?: string; filtered?: boolean }, offset = 0, limit = 50): { items: Trigger[]; more: boolean } => {
     const where = [...(options.source ? ["json_extract(t.value, '$.source') = ?"] : []), ...(options.filtered ? ["json_extract(d.value, '$.filtered') IS NOT NULL"] : [])]
@@ -57,8 +65,9 @@ export function storeReads(db: DatabaseSync) {
   },
   recentDecisions: (offset = 0, limit = 50): Decision[] => db.prepare('SELECT value FROM decision ORDER BY rowid DESC LIMIT ? OFFSET ?').all(limit, offset).map(row => JSON.parse(String(row.value)) as Decision),
   /** Decisions matching `kinds` whose triggers arrived at or after `since`, aligned with `flow` window counts. */
-  decisions: (options: { kinds: string[]; since: string }, offset: number, limit: number): { items: Decision[]; more: boolean } => {
+  decisions: (options: { kinds: string[]; since: string; blocked?: boolean }, offset: number, limit: number): { items: Decision[]; more: boolean } => {
     const where = [...(options.kinds.length ? [`json_extract(d.value, '$.kind') IN (${options.kinds.map(() => '?').join(',')})`] : []),
+      ...(options.blocked ? [BLOCKED] : []),
       ...(options.since ? ["EXISTS (SELECT 1 FROM json_each(json_extract(d.value, '$.triggerIds')) j JOIN trigger t ON t.id = j.value WHERE t.at >= ?)"] : [])]
     const rows = db.prepare(`SELECT d.value FROM decision d ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY d.rowid DESC LIMIT ? OFFSET ?`)
       .all(...options.kinds, ...(options.since ? [options.since] : []), limit + 1, offset)

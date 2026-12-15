@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, listedBot, type Settings } from '../src/policy.ts'
+import { DEFAULT_RULES, RuleSchema, SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, listedBot, type Settings } from '../src/policy.ts'
 import type { MandateBasis } from '../src/core/index.ts'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
@@ -349,7 +349,7 @@ describe('rule judgements', () => {
   it('gives new settings the plan change, API change and research rules switched off, so an assessment judges only the others', () => {
     const { rules } = SettingsSchema.parse({ eval: { mode: 'auto' } }).policy
     expect(rules.map(rule => [rule.id, rule.enabled])).toEqual([['copy', true], ['visual', true], ['plan-change', false], ['api-change', false],
-      ['research', false]])
+      ['research', false], ['bug-triage', false]])
     expect(rules.find(rule => rule.id === 'research')!.kind).toBe('answer')
     const direction = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
     const assessment = { decision: 'accept' as const, direction, title: 'Fix', scope: 'small', reason: 'asked', intent_evidence: 'quote',
@@ -371,6 +371,29 @@ describe('rule judgements', () => {
     expect(() => assessmentOutcome({ ...assessment, worktree_name: undefined }, parsed, 'inferred')).toThrow('worktree_name')
     const settled = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
     expect(assessmentOutcome({ ...assessment, direction: settled, rule_assessments: judged(true, false) }, parsed, 'inferred')).not.toHaveProperty('answer')
+  })
+  it('takes the match of a rule whose match is the request as the ask, but still needs a settled target and no design decision', () => {
+    const parsed = SettingsSchema.parse({ eval: { mode: 'auto' }, policy: { rules: [{ id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
+      { id: 'bug-triage', name: 'Bugs', enabled: true, matchIsRequest: true, instruction: 'Investigate new bugs.' }] } })
+    const unasked = { implementation_requested: false, target_basis: 'existing-standard', requires_design_decision: false, evidence: 'freezes' }
+    const judged = (copy: boolean, bug: boolean) => [{ rule_id: 'copy', matched: copy, reason: 'r' }, { rule_id: 'bug-triage', matched: bug, reason: 'r' }]
+    const assessment = { decision: 'accept' as const, direction: unasked, title: 'Freeze', scope: 'investigate', reason: 'new bug',
+      intent_evidence: 'quote', worktree_name: 'freeze-bug', rule_assessments: judged(false, true) }
+    expect(assessmentOutcome(assessment, parsed, 'inferred')).toMatchObject({ kind: 'accept', rules: ['bug-triage'] })
+    // Another matched change rule still needs someone to ask for its change.
+    expect(assessmentOutcome({ ...assessment, rule_assessments: judged(true, true) }, parsed, 'inferred'))
+      .toMatchObject({ kind: 'ignore', reason: { code: 'directionUnsettled' } })
+    for (const open of [{ target_basis: 'undetermined' }, { requires_design_decision: true }]) {
+      expect(assessmentOutcome({ ...assessment, direction: { ...unasked, ...open } }, parsed, 'inferred'))
+        .toMatchObject({ kind: 'ignore', reason: { code: 'directionUnsettled' } })
+    }
+    expect(() => RuleSchema.parse({ id: 'x', name: 'X', enabled: true, matchIsRequest: 'yes', instruction: 'y' })).toThrow()
+  })
+  it('ships a bug triage rule, off, whose match is the request and that names no deployment', () => {
+    const rule = DEFAULT_RULES.find(item => item.id === 'bug-triage')!
+    expect(rule).toMatchObject({ enabled: false, matchIsRequest: true })
+    expect(rule.kind).toBeUndefined()
+    expect(rule.instruction).not.toMatch(/https?:|\.cn\b|\.com\b/)
   })
 })
 describe('policy effects', () => {

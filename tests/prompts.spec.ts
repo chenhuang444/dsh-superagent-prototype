@@ -159,6 +159,10 @@ describe('overrides of built-in parts', () => {
       // A rule's text that names a placeholder is not filled again.
       const named = SettingsSchema.parse({ policy: { rules: [{ id: 'x', name: 'X', enabled: true, instruction: 'Keep {mode} and $& as written.' }] } })
       expect(policySection(named, edited).text.endsWith('- X (x): Keep {mode} and $& as written.')).toBe(true)
+      // A rule whose match is the request says so, as an answer rule says it answers.
+      const marked = SettingsSchema.parse({ policy: { rules: [{ id: 'bugs', name: 'Bugs', enabled: true, matchIsRequest: true, instruction: 'Look.' },
+        { id: 'ask', name: 'Ask', enabled: true, kind: 'answer', instruction: 'Answer.' }] } })
+      expect(policySection(marked, edited).text).toContain('- Bugs (bugs, match is the request): Look.\n- Ask (ask, answer): Answer.')
     })
   })
   it('refuses an unknown part and a template that drops a placeholder, and drops an override equal to the built-in text', () => {

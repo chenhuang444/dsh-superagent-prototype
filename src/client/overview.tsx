@@ -89,6 +89,8 @@ export function OverviewPage() {
         {stat(t('flowJudgedLabel'), data.flow.judged)}
         {stat(t('flowAcceptedLabel'), data.flow.accepted, { page: 'eval', query: { window: '24h' } })}
         {data.flow.dropped > 0 && stat(t('flowDroppedLabel'), data.flow.dropped, { page: 'source' })}
+        {/* A host started before this panel was built sends no blocked count. */}
+        {(data.flow.blocked ?? 0) > 0 && stat(t('flowBlockedLabel'), data.flow.blocked, { page: 'eval', query: { filter: 'blocked', window: '24h' } })}
       </div>
     </Section>
     <Section title={t('term.executor')} action={more({ page: 'execution' })}>

@@ -294,6 +294,26 @@ it('assesses a proactive observation in the orchestrator Session and creates the
   expect(await runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `ticket/${ticket.id}/assignment` })).toMatchObject({ text: expect.stringContaining('Proactively accepted under copy') })
 })
 
+it('shows an accept the host held for an unsettled direction as blocked, counts it for the day and lets a person evaluate it again', async () => {
+  await runtime.settings.save('eval', { ...runtime.store.settings().eval, mode: 'auto' }, runtime.store.blockRevision('eval'), 'panel')
+  // The day's flow counts what arrived in the last 24 hours.
+  const trigger = feishu('3', '登录页点了没反应', { mentions: [], create_time: String(Date.now()) })
+  await receive(trigger)
+  vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_3', chat_id: CHAT }] })
+  await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
+  const held = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: '登录无响应',
+    worktree_name: 'login-click', scope: '修登录按钮', reason: 'a visual defect', intent_evidence: 'quoted',
+    rule_assessments: [{ rule_id: 'copy', matched: false, reason: 'no copy' }, { rule_id: 'visual', matched: true, reason: 'button' }],
+    direction: { implementation_requested: false, target_basis: 'existing-standard', requires_design_decision: false, evidence: 'reports only' } })
+  expect(held).toMatchObject({ decision: 'ignore' })
+  const thread = `feishu:${CHAT}:om_3`
+  expect(overviewOf(runtime).flow.blocked).toBe(1)
+  expect(decisionList(viewsOf(runtime), ['ignore'], 0, 10, '', true).items).toEqual([expect.objectContaining({ outcome: 'blocked', thread })])
+  expect(decisionList(viewsOf(runtime), ['accept'], 0, 10, '', true).items).toEqual([])
+  const row = threadDetail(viewsOf(runtime), thread, undefined, 10)!.timeline.find(item => item.id === trigger.id)!
+  expect(row).toMatchObject({ actions: { requeue: true }, disposition: { decision: { outcome: 'blocked' } } })
+})
+
 it('accepts a question under an answer rule alone, keeps its worker from opening a review, and ends it on the ready answer', async () => {
   const policy = runtime.store.settings().policy
   const rules = policy.rules.map(rule => rule.id === 'research' ? { ...rule, enabled: true } : rule)

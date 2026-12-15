@@ -97,10 +97,11 @@ export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], int
   return { data: state.data, error: state.error, reload }
 }
 
-export const DECISION_FILTERS = ['work', 'stop', 'ignore', 'unavailable', 'all'] as const
+export const DECISION_FILTERS = ['work', 'stop', 'ignore', 'blocked', 'unavailable', 'all'] as const
 export type DecisionFilter = typeof DECISION_FILTERS[number]
+/** The `kind` query of each filter; `blocked` names the ignores the host recorded although a rule matched. */
 export const DECISION_KINDS: Readonly<Record<DecisionFilter, string>> = { work: 'accept,reopen', stop: 'stop', ignore: 'ignore',
-  unavailable: 'unavailable', all: '' }
+  blocked: 'blocked', unavailable: 'unavailable', all: '' }
 
 export type Call = <K extends keyof Api>(route: K, ...request: {} extends ApiRequest<K> ? [request?: ApiRequest<K>] : [request: ApiRequest<K>])
   => Promise<ApiResponse<K>>

@@ -22,10 +22,14 @@ export const AdmissionDirectionSchema = z.object({
   evidence: z.string().trim().min(1).max(700),
 }).strict()
 export type AdmissionDirection = z.infer<typeof AdmissionDirectionSchema>
-/** Check whether an assessment established implementation intent and a settled target without open design decisions. */
-export function directionAllowed(value: unknown): value is AdmissionDirection {
+/**
+ * Check whether an assessment established implementation intent and a settled target without open design decisions;
+ * `implied` waives the intent when the matched rules make the match itself the request.
+ */
+export function directionAllowed(value: unknown, implied = false): value is AdmissionDirection {
   const result = AdmissionDirectionSchema.safeParse(value)
-  return result.success && result.data.implementation_requested && result.data.target_basis !== 'undetermined' && !result.data.requires_design_decision
+  return result.success && (implied || result.data.implementation_requested) && result.data.target_basis !== 'undetermined'
+    && !result.data.requires_design_decision
 }
 export interface Assessment {
   decision: 'accept' | 'ignore' | 'unavailable'; rule_assessments: RuleAssessment[]; direction: unknown
@@ -49,9 +53,13 @@ export function assessmentOutcome(assessment: Assessment, settings: Pick<Setting
   const evidence = assessment.intent_evidence ? { intent_evidence: assessment.intent_evidence } : {}
   const audit = { matches, rule_assessments: judged, direction: assessment.direction, ...evidence }
   if (assessment.decision !== 'accept') return { kind: assessment.decision, reason: assessment.reason, audit }
+  const matched = matches.map(match => enabled.find(rule => rule.id === match.rule_id)!)
   // Work that only answers a question needs no implementation intent or settled target: only answer rules matched it.
-  const answer = matches.length > 0 && matches.every(match => enabled.find(rule => rule.id === match.rule_id)?.kind === 'answer')
-  if (!answer && !directionAllowed(assessment.direction)) return { kind: 'ignore', audit, reason: { code: 'directionUnsettled' } }
+  const answer = matched.length > 0 && matched.every(rule => rule.kind === 'answer')
+  // A rule whose match is the request, such as a bug filed into a watched view, needs no separate ask for the change.
+  const changes = matched.filter(rule => rule.kind !== 'answer')
+  const implied = changes.length > 0 && changes.every(rule => rule.matchIsRequest)
+  if (!answer && !directionAllowed(assessment.direction, implied)) return { kind: 'ignore', audit, reason: { code: 'directionUnsettled' } }
   if (!matches.length) return { kind: 'ignore', audit, reason: { code: 'noRuleMatched' } }
   if (!assessment.intent_evidence) throw new Error('Acceptance requires intent_evidence')
   const { title, scope, worktree_name: name, executor_tier: tier } = assessment
@@ -73,13 +81,17 @@ export const DEFAULT_RULES: Rule[] = [
   { id: 'api-change', name: 'API changes', enabled: false, instruction: 'Someone announces a change to an API, RPC, event or data contract that code in this repository calls or implements: endpoints, methods, parameters, fields, types or error codes, with the new contract stated or linked, such as a document, schema or merge request. Accept it to adapt the code: find every caller, type and mock of the changed contract, update them and their tests to the new contract, and say in the merge request which part of the announcement each change follows. Do not change the other side of the contract, and keep the old contract working only when the announcement asks for it. If the new contract is not stated, observe only: no acknowledgement, worker or unsolicited question. Ignore announcements about contracts this repository does not use.' },
   // Off by default: an answer rule lets people off the allowed list get questions about the project answered without asking first.
   { id: 'research', name: 'Questions and research', enabled: false, kind: 'answer' as const, instruction: 'Someone addresses the agent with a concrete question about this project that reading its code, history or documents can answer: how something works, whether a change is feasible and what it would take, or which approach fits better, such as whether an RPC can take an optional parameter. Accept it to research and answer: read the relevant code, judge feasibility, name the files, interfaces and callers involved, compare the options with their trade-offs and risks, and recommend one. Change no code. Ignore chat, opinions and questions about other products.' },
+  // Off by default: a team that watches a bug tracker turns it on to have each new bug looked into without anyone asking.
+  { id: 'bug-triage', name: 'Bug triage', enabled: false, matchIsRequest: true, instruction: 'A new bug report about this project that enters a watched scope, filed by someone else, such as a bug work item entering a watched Feishu Project view. Filing it is the request to investigate; the expected behavior is the one the report states, or the correct behavior it implies, such as not freezing or crashing. Accept it to investigate: read the report, its comments, attachments and linked requirement, find the likely cause with the logs, error tracking and code search available, and reply once on the report with a short conclusion: cause, evidence and suggested fix, or what is missing to reproduce it. Do not change the report\'s fields or state. Open a pull or merge request only when the fix is small and clear; otherwise propose it in the reply. Ignore reports that are not bugs, and bugs whose expected behavior is left to a product decision.' },
 ]
 /**
  * An assessment rule; its instruction may also specify PR reviewers and whether to wait for their approval. `kind` `answer`
- * admits a question to research and answer without changing code; a rule without it admits a change.
+ * admits a question to research and answer without changing code; a rule without it admits a change. `matchIsRequest` makes
+ * a change rule's match the request itself, such as a bug filed into a watched view, so no one has to ask for the work.
  */
 export const RuleSchema = z.object({ id: RuleIdSchema, name: z.string().trim().min(1).max(LIMITS.ruleName), enabled: z.boolean(),
-  kind: z.enum(['change', 'answer']).optional(), instruction: z.string().trim().min(1).max(LIMITS.ruleInstruction) }).strict()
+  kind: z.enum(['change', 'answer']).optional(), matchIsRequest: z.boolean().optional(),
+  instruction: z.string().trim().min(1).max(LIMITS.ruleInstruction) }).strict()
 export type Rule = z.infer<typeof RuleSchema>
 export const RoleModelSchema = z.object({ provider: z.string().trim().min(1), model: z.string().trim().min(1), reasoningEffort: z.string().trim().min(1).optional() }).strict()
 export type RoleModel = z.infer<typeof RoleModelSchema>

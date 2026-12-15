@@ -113,6 +113,16 @@ A rule of kind `answer` admits a question instead of a change. An assessment tha
 
 The Mandate records that the Ticket only answers. Its Executor researches, changes no code and answers in the Thread with a `ready` Report, which ends the Ticket. The host refuses a pull request or merge request from it. A later request in the Thread for a deeper or different analysis stays within the Ticket, which can change model tier for it, as the Execution document describes. A request to implement is beyond the Ticket: its Executor hands it back, and the main Session can accept it as a Ticket of its own on the same Thread, with a model tier if the person names one.
 
+### Rules whose match is the request
+
+A change rule can be marked **Match is the request** (`matchIsRequest`). Its match is itself the request, such as a bug entering a watched view: nobody has to ask for the work. When every matched change rule is marked so, the host does not require `implementation_requested`; the target must still be settled and no product or design decision may remain. An answer rule asks for no change, so the mark does not apply to it. The default rule **Bug triage** (`bug-triage`) is marked so and starts off.
+
+Without the mark, a rule that admits every new bug works only when the main Session also records that someone asked for the change. The main Session reads a bare bug report either way, so such a rule admits some bugs and holds others.
+
+### Held Decisions
+
+The host records an accept as `ignore` with the reason `directionUnsettled` when the main Session matched a rule but the direction it recorded is not settled. The panel shows such a Decision as **matched but held**, counts the day's held Decisions in the Overview and lists them under their own filter in Eval. A person can send a held Trigger to Eval again, after changing the rule or once the discussion settles its direction.
+
 ## Policy version
 
 Rules, accept mode and each Source's Policy form the Policy version. Every Mandate records the version under which it was accepted.

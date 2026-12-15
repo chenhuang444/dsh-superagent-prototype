@@ -80,8 +80,8 @@ export const awaitingEval = ({ store, owners }: { store: Pick<Store, 'triggers'>
  * A trigger with where it went: queued for Eval, the Decision that consumed it, the Tickets it fanned out to, `delivered`
  * when it is a person's follow-up that a ticket's worker decides without an Eval, and the Tickets that handed it back for
  * a new Eval, with why; `requeue` when a person may send it to Eval, which is where no Eval reached a judgement: its Source
- * filtered it, its Eval was unavailable, a ticket's worker still decides it, or it reached a ticket and nothing decided it,
- * such as a message a worker neither acknowledged, answered nor handed back, or one only a stop was decided on.
+ * filtered it, its Eval was unavailable or blocked, a ticket's worker still decides it, or it reached a ticket and nothing
+ * decided it, such as a message a worker neither acknowledged, answered nor handed back, or one only a stop was decided on.
  */
 export function triggerView(view: Snapshot, trigger: Trigger, threadDecisions?: Decision[]) {
   const { store } = view
@@ -93,8 +93,9 @@ export function triggerView(view: Snapshot, trigger: Trigger, threadDecisions?: 
   const queued = !!home?.pending.includes(trigger.id) && !delivered
   const evaluating = !!home?.evaluating?.triggerIds.includes(trigger.id)
   const decided = !!disposition?.acked?.length || (!!decision && settled(decision))
+  // A blocked Decision counts as unjudged too, so a person who fixed the rule can send it to Eval again.
   const unjudged = !!disposition?.filtered || decision?.kind === 'unavailable' || delivered || (!!disposition?.fanout.length && !decided)
-    || (!!decision && !decided)
+    || (!!decision && !decided) || (!!decision && blocked(decision))
   const requeue = trigger.human && !queued && !evaluating && unjudged
   return { id: trigger.id, source: trigger.source, actor: view.actor(trigger.actor, trigger.human), human: trigger.human, at: trigger.at,
     text: plain(readable(trigger.text), true),
@@ -189,10 +190,16 @@ const AuditSchema = z.object({
   direction: z.object({ implementation_requested: z.boolean(), target_basis: z.string(), requires_design_decision: z.boolean(),
     evidence: z.string() }).optional().catch(undefined),
 }).catch({})
-/** Decision kind, or `wouldAccept` for an ignore decision that observe mode would have accepted. */
-export type DecisionOutcome = DecisionKind | 'wouldAccept'
-const outcomeOf = (decision: Decision): DecisionOutcome =>
-  decision.kind === 'ignore' && AuditSchema.parse(decision.audit ?? {}).would_accept ? 'wouldAccept' : decision.kind
+/**
+ * Decision kind, `wouldAccept` for an ignore decision that observe mode would have accepted, or `blocked` for one the host
+ * recorded as ignore although a rule matched, because the assessment came without a settled direction.
+ */
+export type DecisionOutcome = DecisionKind | 'wouldAccept' | 'blocked'
+/** Whether the host turned a matched assessment into an ignore for want of a settled direction, as `store.read` counts it. */
+export const blocked = (decision: Decision): boolean => decision.kind === 'ignore'
+  && !!AuditSchema.parse(decision.audit ?? {}).matches?.length && decision.reason.some(reason => reason.code === 'directionUnsettled')
+const outcomeOf = (decision: Decision): DecisionOutcome => decision.kind !== 'ignore' ? decision.kind
+  : AuditSchema.parse(decision.audit ?? {}).would_accept ? 'wouldAccept' : blocked(decision) ? 'blocked' : 'ignore'
 export function decisionView(view: Snapshot, decision: Decision) {
   const { store } = view
   const thread = store.threads.get(decision.threadKey)

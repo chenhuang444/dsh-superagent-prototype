@@ -393,3 +393,5 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-tool-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .dt-tool-head input { margin: 0; }
 .dt-tool-description { padding-left: 21px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dt-check input { margin: 0; }

@@ -55,9 +55,15 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
           name: event.target.value })} /></Field>
         <Field label={t('ruleKind')} hint={t('ruleKindHint')}>
           <SegmentedControl label={t('ruleKind')} value={rule.kind ?? 'change'} options={RULE_KINDS.map(kind => ({ value: kind,
-            label: t(`ruleKind.${kind}`) }))} onChange={kind => { const { kind: _kind, ...rest } = rule
-            onChange(kind === 'answer' ? { ...rest, kind } : rest) }} />
+            label: t(`ruleKind.${kind}`) }))} onChange={kind => { const { kind: _kind, matchIsRequest: _match, ...rest } = rule
+            onChange(kind === 'answer' ? { ...rest, kind } : { ...rest, ...rule.matchIsRequest ? { matchIsRequest: true } : {} }) }} />
         </Field>
+        {/* An answer rule asks for no change, so whether its match is a request does not apply. */}
+        {rule.kind !== 'answer' && <label className="dt-check">
+          <input type="checkbox" checked={!!rule.matchIsRequest} onChange={event => { const { matchIsRequest: _match, ...rest } = rule
+            onChange(event.target.checked ? { ...rest, matchIsRequest: true } : rest) }} />
+          {t('ruleMatchIsRequest')}<InfoTip text={t('ruleMatchIsRequestHint')} />
+        </label>}
         <Field label={t('ruleInstruction')}>
           <textarea className="dt-textarea" rows={4} required maxLength={LIMITS.ruleInstruction} value={rule.instruction}
             placeholder={t('ruleInstructionPlaceholder')}
@@ -75,8 +81,10 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
 }
 
 // The fields a default rule fixes; whether a rule is on stays the team's choice, so a reset keeps it.
-const DEFAULT_FIELDS = ['name', 'kind', 'instruction'] as const
-const differing = (rule: Rule, preset: Rule) => DEFAULT_FIELDS.filter(key => (rule[key] ?? 'change') !== (preset[key] ?? 'change'))
+const DEFAULT_FIELDS = ['name', 'kind', 'matchIsRequest', 'instruction'] as const
+const fieldOf = (rule: Rule, key: typeof DEFAULT_FIELDS[number]) => key === 'kind' ? rule.kind ?? 'change'
+  : key === 'matchIsRequest' ? !!rule.matchIsRequest : rule[key]
+const differing = (rule: Rule, preset: Rule) => DEFAULT_FIELDS.filter(key => fieldOf(rule, key) !== fieldOf(preset, key))
 /** Offers each built-in rule: to add it when no rule has its id, or to reset that rule to it when they differ. */
 function DefaultRules({ rules, defaults, onAdd, onReset }: {
   rules: Rule[]; defaults: Rule[]; onAdd: (rule: Rule) => void; onReset: (rule: Rule) => void
@@ -96,7 +104,7 @@ function DefaultRules({ rules, defaults, onAdd, onReset }: {
       <ul className="dt-defaults">{rows.map(({ preset, current, fields }) => <li key={preset.id} className="dt-default">
         <div className="dt-default-text">
           <span className="dt-default-name">{preset.name} <span className="dt-mono dt-hint">{preset.id}</span>{preset.kind === 'answer'
-            && <> · {t('ruleKind.answer')}</>}</span>
+            && <> · {t('ruleKind.answer')}</>}{preset.matchIsRequest && <> · {t('ruleMatchIsRequest')}</>}</span>
           <span className="dt-hint">{!current ? t('defaultRuleMissing') : fields.length ? t('defaultRuleDiffers', {
             fields: fields.map(key => t(`defaultField.${key}`)).join(t('listSeparator')) }) : t('defaultRuleSame')}</span>
         </div>
