@@ -9,7 +9,7 @@ type SourceSettings = SettingsVersion['settings']['sources'][string]
 export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction' | 'ruleKind' | 'ruleEnabled' | 'ruleDisabled' | 'ruleRemoved'
   | 'sourceEnabled' | 'sourceDisabled' | 'sourceField' | 'sourceRowsAdded' | 'sourceRowsRemoved' | 'sourceRowsChanged' | 'sourceAdmission'
   | 'mode' | 'timeout' | 'evalModel' | 'executorModel' | 'executorTiers' | 'maxWorkers' | 'paused' | 'resumed' | 'executionDirectory' | 'prepareCommand'
-  | 'cleanupCommand' | 'retentionDays' | 'blockedCommands'
+  | 'cleanupCommand' | 'retentionDays' | 'blockedCommands' | 'evalTools' | 'executorTools'
 /** A single settings diff entry rendered by the panel using `change.<code>` and field labels from the Source listing. */
 export interface SettingsChange {
   code: SettingsChangeCode; items?: string[]; from?: string | number | boolean; to?: string | number | boolean; name?: string; source?: string
@@ -74,6 +74,9 @@ function settingsChanges(before: SettingsVersion['settings'], after: SettingsVer
   if (before.executor.prepare !== after.executor.prepare) changes.push({ code: 'prepareCommand' })
   if (before.executor.cleanup !== after.executor.cleanup) changes.push({ code: 'cleanupCommand' })
   if (before.executor.retentionDays !== after.executor.retentionDays) changes.push({ code: 'retentionDays', from: before.executor.retentionDays, to: after.executor.retentionDays })
+  const tools = (list: readonly string[] | undefined) => (list ?? []).join(' ')
+  if (tools(before.eval.extraTools) !== tools(after.eval.extraTools)) changes.push({ code: 'evalTools', from: tools(before.eval.extraTools), to: tools(after.eval.extraTools) })
+  if (tools(before.executor.extraTools) !== tools(after.executor.extraTools)) changes.push({ code: 'executorTools', from: tools(before.executor.extraTools), to: tools(after.executor.extraTools) })
   if (!same(before.executor.blockedCommands, after.executor.blockedCommands)) changes.push({ code: 'blockedCommands', from: before.executor.blockedCommands.join(' '), to: after.executor.blockedCommands.join(' ') })
   for (const id of new Set([...Object.keys(before.sources), ...Object.keys(after.sources)])) changes.push(...sourceChanges(id, before.sources[id], after.sources[id], sources))
   return changes

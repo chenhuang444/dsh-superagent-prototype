@@ -7,6 +7,7 @@ import { Button, DisclosureRow, Icon, InfoTip, Input, Pill } from './controls.ts
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
+import { ExtraTools } from './tools.tsx'
 import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized } from './text.ts'
 import { WorkspaceList } from './workspaces.tsx'
@@ -138,6 +139,7 @@ export function ExecutionSettings() {
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />
           </Field>
+          <ExtraTools role="executor" value={value.extraTools ?? []} onChange={extraTools => edit({ extraTools })} />
         </div>
         <div className="dt-form dt-block">
           <h2 className="dt-block-title">{t('term.environment')}<InfoTip text={t('environmentIntro')} /></h2>

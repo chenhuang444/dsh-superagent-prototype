@@ -20,6 +20,7 @@ All notable changes to dsh-superagent are recorded here. The format follows [Kee
 - An answer-only ticket treats a request for a deeper analysis as its own work, so it can switch tier and go on in the same thread; only a request to implement starts another ticket.
 - The Policy panel's **Default rules** button lists the rules this version ships with, with a count of those missing or changed. A rule no existing rule shares an ID with can be added; a rule with that ID whose name, kind or instruction differs can be reset to the default, keeping whether it is on. Existing settings pick up new or updated default rules this way after an upgrade.
 - A GitLab bot entry can use `*` for any run of characters, such as `project_61_bot_*`, so the bot users of a project's access tokens stay on the list when a token is rotated. An entry needs a letter or digit, so `*` alone is refused. Other Sources' lists and the allowed lists still match exact names.
+- **Extra tools** in the Eval and Execution settings grant the main Session or Executor Sessions, with their subagents, more of the profile's tools, such as a memory plugin's `memory_search`. Each list shows the profile's tools the role lacks, under one note on the risk: these Sessions handle other people's messages with full access, so a granted tool runs as you. DSH does not say which tools only read, so no tool is marked on its own. Only the panel can change the lists; a grant applies from a running Session's next step.
 
 ### Changed
 

@@ -10,6 +10,7 @@ import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, SourceField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized, valueLabel, when } from './text.ts'
+import { ExtraTools } from './tools.tsx'
 import { Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
 export function EvalStatus({ filter, window, paused }: { filter: DecisionFilter; window: '24h' | undefined; paused: boolean }) {
@@ -253,6 +254,7 @@ function EvalBlock() {
       <Section title={t('assessorModel')} hint={t('assessorModelHint')}>
         <ModelField id="dt-eval-model" value={value.model} onChange={model => edit({ model })} />
       </Section>
+      <ExtraTools role="eval" value={value.extraTools ?? []} onChange={extraTools => edit({ extraTools })} />
     </Fields>
     <SaveBar {...draft} onDiscard={draft.discard} />
   </form>

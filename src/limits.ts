@@ -8,6 +8,7 @@ export const LIMITS = {
   retentionDays: { min: 1, max: 365 },
   tiers: 10,
   tierHint: 200,
+  extraTools: 100,
   promptMaxChars: { min: 1000, max: 1_000_000 },
   admissionContextMaxPages: { min: 1, max: 100 },
   admissionContextTimeoutMs: { min: 1, max: 90_000 },

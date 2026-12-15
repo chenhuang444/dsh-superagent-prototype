@@ -5,6 +5,7 @@ import { KV } from '../../kv.ts'
 import { DEFAULT_RULES, policyVersion } from '../../policy.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import { declaredVariables, executionRoot } from '../execution-environment.ts'
+import type { ToolOptions } from '../sessions.ts'
 import type { Store } from '../store.ts'
 import { problemOf, sourceHealth, type HealthMap, type SetupState } from './sources.ts'
 
@@ -21,13 +22,15 @@ function policyOf(sources: SourceRegistry, id: string, health: HealthMap) {
  * Builds the settings view by block (`{ value, revision }`), per-Source configuration and restart-sensitive fields,
  * and execution environment details (`stateDir` provides the default ticket working directory root).
  */
-export function settingsView(store: Store, sources: SourceRegistry, health: HealthMap, setup: SetupState, stateDir: string, forge: ForgeKind = 'github') {
+export function settingsView(store: Store, sources: SourceRegistry, health: HealthMap, setup: SetupState, stateDir: string, forge: ForgeKind = 'github',
+  tools: ToolOptions = { available: [], base: { eval: [], executor: [] } }) {
   const settings = store.settings()
   const restarts = setupFields(forge)
   const block = <V>(name: 'policy' | 'eval' | 'executor', value: V) => ({ value, revision: store.blockRevision(name) })
   return {
     policyVersion: policyVersion(settings),
     defaultRules: DEFAULT_RULES,
+    tools,
     blocks: { policy: block('policy', settings.policy), eval: block('eval', settings.eval), executor: block('executor',
       settings.executor) },
     sources: sources.instances(settings).map(instance => {

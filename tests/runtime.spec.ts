@@ -165,7 +165,8 @@ beforeEach(async () => {
       const agentCtx = new Context()
       const preset = {}
       const inherited = ['bash', 'read', 'read_image', 'skill', 'job_output', 'job_list', 'job_kill', 'grep', 'web_search',
-        'ask_user_question', 'plugin_manager', 'schedule_create', 'create_goal', 'session_create', 'session_send_message', 'feishu_doc_edit']
+        'ask_user_question', 'plugin_manager', 'schedule_create', 'create_goal', 'session_create', 'session_send_message', 'feishu_doc_edit',
+        'memory_search', 'memory_write']
       const sessionTools = new Map<string, RegisteredTool>()
       tools.set(sessionId, sessionTools)
       agentCtx.reflect.provide('tools', { register: (tool: RegisteredTool) => { sessionTools.set(tool.name,
@@ -177,7 +178,9 @@ beforeEach(async () => {
         },
         restrict: vi.fn((rule: { allow: string[] }) => {
           if (rule.allow.some(name => !inherited.includes(name))) throw new Error('Restriction names a non-inherited tool')
-          restricts.set(sessionId, [...restricts.get(sessionId) ?? [], rule]); return () => {}
+          restricts.set(sessionId, [...restricts.get(sessionId) ?? [], rule])
+          // Lifting a restriction drops it, as DSH's registry does.
+          return () => { restricts.set(sessionId, (restricts.get(sessionId) ?? []).filter(item => item !== rule)) }
         }),
         guard: vi.fn((check: Guard) => { guards.set(sessionId, check); return () => {} }) })
       agentCtx.reflect.provide('skills', { register: () => () => {} })
@@ -1619,6 +1622,31 @@ it('refuses an ended ticket\'s worker its tools, and restricts the main Session 
   // A worker keeps only the profile's work tools: none that ask a person, change the profile, schedule or start work outside
   // the worker slots, reach other Sessions or edit documents, whenever they were registered.
   expect(restricts.get(sessionId)).toEqual([{ allow: ['read', 'read_image', 'grep', 'bash', 'job_output', 'job_list', 'job_kill', 'web_search', 'skill'] }])
+})
+
+it('grants the tools a person chose in the panel, to running Sessions as well, and refuses a grant by a tool', async () => {
+  const { sessionId } = await acceptedTicket()
+  const base = ['read', 'read_image', 'grep', 'bash', 'job_output', 'job_list', 'job_kill', 'web_search', 'skill']
+  const save = (block: 'eval' | 'executor', extraTools: string[], origin: 'panel' | 'tool' = 'panel') =>
+    runtime.settings.save(block, { ...runtime.store.settings()[block], extraTools }, runtime.store.blockRevision(block), origin)
+  // The main Session cannot grant itself or a worker a tool.
+  await expect(save('executor', ['memory_search'], 'tool')).rejects.toMatchObject({ code: 'panelOnlyTools' })
+  await expect(save('eval', ['memory_search'], 'tool')).rejects.toMatchObject({ code: 'panelOnlyTools' })
+  // A grant reaches the running worker and main Session; a name the profile lacks grants nothing, as DSH refuses it.
+  await save('executor', ['memory_search', 'no_such_tool'])
+  await save('eval', ['memory_write'])
+  expect(restricts.get(sessionId)).toEqual([{ allow: [...base, 'memory_search'] }])
+  expect(restricts.get(runtime.masterId)).toEqual([{ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill', 'memory_write'] }])
+  // A subagent of the worker gets the worker's grant.
+  await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: 'child-1' })
+  const child = agents.get('child-1')! as unknown as { session: { header: { parentSession?: string } } }
+  child.session.header = { parentSession: sessionId }
+  await (runtime as unknown as { ctx: Context }).ctx.parallel('agent/created', { agent: child } as never)
+  expect(restricts.get('child-1')).toEqual([{ allow: [...base, 'memory_search'] }])
+  // Taking the grant back takes the tool away.
+  await save('executor', [])
+  expect(restricts.get(sessionId)).toEqual([{ allow: base }])
+  expect(runtime.store.settings().executor.extraTools).toEqual([])
 })
 
 it('gives an explicit ticket\'s worker a prompt without the limits of an inferred Mandate', async () => {

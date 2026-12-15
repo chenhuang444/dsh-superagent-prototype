@@ -22,6 +22,12 @@ export class SettingsConflict extends Error {}
 const now = (): string => new Date().toISOString()
 /** Executor settings that control shell execution paths, prepare commands, and command shims. */
 const environment = ({ executor }: SettingsValue) => JSON.stringify([executor.directory, executor.prepare, executor.cleanup, executor.blockedCommands])
+/** Tools a person granted the main Session and Executor Sessions beyond their own. */
+const grantedTools = (settings: SettingsValue) => JSON.stringify([settings.eval.extraTools, settings.executor.extraTools])
+/** Only the management panel may grant tools, so a prompt-injected tool call cannot widen what a Session may do. */
+const guardTools = (current: SettingsValue, candidate: SettingsValue, origin: SettingsOrigin) => {
+  if (origin !== 'panel' && grantedTools(current) !== grantedTools(candidate)) throw new UserError('panelOnlyTools')
+}
 
 /** Schema parser, settings merger, and non-panel origin guard for one settings block kind. */
 interface Block {
@@ -38,12 +44,16 @@ const BLOCKS: Record<'policy' | 'eval' | 'executor' | 'source', Block> = {
     },
     merge: (settings, value) => ({ ...settings, policy: value as SettingsValue['policy'] }),
   },
-  eval: { parse: value => EvalConfigSchema.parse(value), merge: (settings, value) => ({ ...settings, eval: value as SettingsValue['eval'] }) },
+  eval: { parse: value => EvalConfigSchema.parse(value), merge: (settings, value) => ({ ...settings, eval: value as SettingsValue['eval'] }),
+    guard: guardTools },
   executor: {
     parse: value => ExecutorConfigSchema.parse(value),
     merge: (settings, value) => ({ ...settings, executor: value as SettingsValue['executor'] }),
-    // Only the management panel may modify shell execution paths or commands.
-    guard: (current, candidate, origin) => { if (origin !== 'panel' && environment(current) !== environment(candidate)) throw new UserError('panelOnlyEnvironment') },
+    // Only the management panel may modify shell execution paths or commands, or grant tools.
+    guard: (current, candidate, origin) => {
+      if (origin !== 'panel' && environment(current) !== environment(candidate)) throw new UserError('panelOnlyEnvironment')
+      guardTools(current, candidate, origin)
+    },
   },
   source: {
     parse: (value, sources, id) => sources.validate(id, z.object({ enabled: z.boolean(), config: z.unknown() }).parse(value)),
@@ -65,7 +75,7 @@ export interface SettingsHost {
   readonly context: Context
   readonly lifetime: AbortSignal
   /** Session manager through which the main Session is notified of saved settings. */
-  readonly sessions: Pick<Sessions, 'notify' | 'delivery'>
+  readonly sessions: Pick<Sessions, 'notify' | 'delivery' | 'refreshTools'>
   /** Source host passed to source kinds' policy syncs and label refreshes. */
   readonly sourceHost: SourceHost
   /** Setup state, account/command checks, and restart trigger when setup-read fields change. */
@@ -199,6 +209,8 @@ export class Settings {
     const blocked = settings.executor.blockedCommands
     const changed = blocked.join(' ') !== old.executor.blockedCommands.join(' ')
     if (changed) await this.host.setup.blockCommands(blocked)
+    // Granted tools apply to running Sessions from their next step.
+    if (grantedTools(settings) !== grantedTools(old)) sessions.refreshTools()
     // When restarting, the notice stays pending until after the restart; `setup.restart()` defers until this call returns.
     const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)
     if (restarting) this.host.setup.restart()

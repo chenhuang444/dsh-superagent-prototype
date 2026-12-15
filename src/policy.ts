@@ -94,10 +94,18 @@ export const PolicyConfigSchema = z.object({
   rules: z.array(RuleSchema).refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length, 'Duplicate rule IDs').default(DEFAULT_RULES),
   sources: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), SourcePolicySchema).default({}),
 }).strict()
+/**
+ * Profile tools a person grants a role beyond the ones dsh-superagent gives it, such as a memory plugin's, by tool name. A name
+ * the profile has no tool for is kept and grants nothing until a tool of that name is registered.
+ */
+export const ExtraToolsSchema = z.array(z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/, 'A tool name'))
+  .max(LIMITS.extraTools).refine(names => new Set(names).size === names.length, 'Duplicate tool names').default([])
 export const EvalConfigSchema = z.object({
   mode: z.enum(['off', 'observe', 'auto']).default('observe'),
   timeoutSeconds: z.number().int().min(LIMITS.evalTimeoutSeconds.min).max(LIMITS.evalTimeoutSeconds.max).default(120),
   model: RoleModelSchema.nullable().default(null),
+  /** Tools the main Session gets beyond its own. */
+  extraTools: ExtraToolsSchema,
 }).strict()
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !PROTECTED_COMMANDS.includes(name), `${PROTECTED_COMMANDS.join(', ')} cannot be blocked`)
@@ -119,6 +127,8 @@ export const ExecutorConfigSchema = z.object({
   cleanup: z.string().max(LIMITS.prepareCommand).default(''),
   retentionDays: z.number().int().min(LIMITS.retentionDays.min).max(LIMITS.retentionDays.max).default(7),
   blockedCommands: z.array(CommandNameSchema).default([]),
+  /** Tools Executor Sessions and their subagents get beyond the work tools. */
+  extraTools: ExtraToolsSchema,
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({

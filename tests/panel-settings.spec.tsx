@@ -23,6 +23,20 @@ it('keeps a person\'s own value where another save changed the same setting, and
   expect(server.settings.executor.maxWorkers).toBe(6)
 })
 
+it('grants an Executor more of the profile\'s tools under one note on the risk', async () => {
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await click(`${zh.extraTools} 0`)
+  // The risk note shows before any grant and no tool is marked on its own; a tool the role already has is not offered.
+  expect(document.querySelector('.dt-disclosure .dt-banner')?.textContent).toBe(zh.extraToolsRisk)
+  expect(all('.dt-tool-head').map(row => row.textContent)).toEqual(['memory_search', 'memory_write'])
+  const box = (name: string) => all('.dt-tool-head').find(row => row.textContent?.startsWith(name))!.querySelector('input')!
+  await act(async () => { box('memory_search').click() })
+  await click(zh.save)
+  expect(server.settings.executor.extraTools).toEqual(['memory_search'])
+})
+
 it('saves the Eval block on the Policy settings and the Executor with its execution environment on the Execution settings, each against its own revision', async () => {
   await mount()
   await click(zh['tab.eval'])
@@ -36,7 +50,7 @@ it('saves the Eval block on the Policy settings and the Executor with its execut
   expect([...(model as HTMLSelectElement).options].map(option => option.value)).toEqual(['', 'worker-model'])
   await type(model as HTMLSelectElement, 'worker-model')
   await click(zh.save)
-  expect(server.settings.eval).toEqual({ mode: 'auto', timeoutSeconds: 180, model: { provider: 'worker-provider', model: 'worker-model' } })
+  expect(server.settings.eval).toEqual({ mode: 'auto', timeoutSeconds: 180, model: { provider: 'worker-provider', model: 'worker-model' }, extraTools: [] })
   await click(find(zh['promptPart.runtime/work'], '.dt-settings-link'))
   await type(field<HTMLInputElement>(zh.maxWorkers), '5')
   // An empty root uses the default directory, which the field names instead of looking set.
@@ -58,7 +72,7 @@ it('saves the Eval block on the Policy settings and the Executor with its execut
   await click(zh.save)
   expect(server.settings.executor).toEqual({ maxWorkers: 5, directory: '/srv/work',
     prepare: 'git worktree add "$DSH_SUPERAGENT_DIR"', cleanup: '', retentionDays: 7, blockedCommands: ['gh-personal', 'gh.other'], model: { provider: 'worker-provider',
-      model: 'worker-model', reasoningEffort: 'high' }, tiers: [] })
+      model: 'worker-model', reasoningEffort: 'high' }, tiers: [], extraTools: [] })
   expect(server.requests.filter(request => request.method === 'PUT').map(request => request.path)).toEqual(['settings/eval',
     'settings/executor'])
 })

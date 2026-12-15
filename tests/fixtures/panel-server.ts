@@ -169,6 +169,9 @@ const stateView = (): StateView => ({
 const settingsView = (): ApiResponse<'GET settings'> => ({
   policyVersion: 'abcdef1234567890',
   defaultRules: DEFAULT_RULES,
+  tools: { available: [{ name: 'memory_search', description: 'Search structured memories.' },
+    { name: 'memory_write', description: 'Add, update or delete a memory.' }, { name: 'bash', description: 'Run a command.' }],
+  base: { eval: ['bash'], executor: ['bash'] } },
   blocks: { policy: { value: server.settings.policy, revision: server.revisions.policy ?? 0 },
     eval: { value: server.settings.eval, revision: server.revisions.eval ?? 0 },
     executor: { value: server.settings.executor, revision: server.revisions.executor ?? 0 } },

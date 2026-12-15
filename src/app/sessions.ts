@@ -44,9 +44,13 @@ export interface SessionsHost {
 
 /**
  * What Sessions registered for an agent it decorated: the releases of its prompt section, tools and skill scope, the scope
- * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits.
+ * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits. `allow`
+ * holds the tool restriction in force, released and set again when the tools a person granted or the profile's tools change.
  */
-interface SessionBinding { disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
+interface SessionBinding {
+  disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true
+  allow?: { names: string; dispose: () => void; apply: () => void }
+}
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'
@@ -66,6 +70,13 @@ declare module '@deepseek-ai/cordis' {
  */
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
+/** The DSH tools the main Session works with. */
+const MAIN_TOOLS = ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill']
+/** The profile's tools offered for a grant, and the tools each role has without one. */
+export interface ToolOptions {
+  available: { name: string; description: string }[]
+  base: { eval: readonly string[]; executor: readonly string[] }
+}
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
   + 'end the turn instead of waiting for them.'
@@ -130,6 +141,8 @@ export class Sessions {
       this.updateModelHealth()
     })
     ctx.on('agent/created', async ({ agent }) => { await this.decorate(agent); return undefined })
+    // A tool registered or removed later, such as by a plugin enabled after startup, may be one a person granted.
+    ctx.on('tools/change', () => { this.refreshTools() })
     // Opening a Session in DSH's Web UI before its first turn may select the default preset for it: select ours again. After
     // its first turn DSH refuses any selection, which leaves it as it is.
     ctx.inject(['agentPresets'], child => {
@@ -332,11 +345,11 @@ export class Sessions {
     const register = this.registerTool(agent, binding)
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
-      binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
-        agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
+      this.restrictTools(agent, binding, () => this.host.store.settings().eval.extraTools, MAIN_TOOLS)
+      binding.disposers.push(agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
-      binding.disposers.push(...this.workOnly(agent, ticket!.id))
+      binding.disposers.push(...this.workOnly(agent, ticket!.id, binding))
     }
   }
   /**
@@ -358,14 +371,57 @@ export class Sessions {
    * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The global view
    * misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses to name.
    */
-  private workOnly(agent: Agent, ticketId: string): (() => void)[] {
+  private workOnly(agent: Agent, ticketId: string, binding: SessionBinding): (() => void)[] {
     const store = this.host.store
-    const parent = scopeParentOf(agent)
-    const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
-    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
+    this.restrictTools(agent, binding, () => store.settings().executor.extraTools, WORK_TOOLS.filter(name => agent.ctx.tools.get(name, scopeParentOf(agent))))
+    return [agent.ctx.tools.guard(() => {
       const current = store.tickets.get(ticketId)
       return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
     })]
+  }
+  /**
+   * Restricts `agent` to `base` and the tools a person granted its role (`granted()`), as far as the profile has them: a granted
+   * name the profile has no tool for grants nothing until one is registered, since DSH refuses to restrict to an unknown name.
+   * `refreshTools` sets the restriction again when either changes.
+   */
+  private restrictTools(agent: Agent, binding: SessionBinding, granted: () => readonly string[], base: readonly string[]): void {
+    let applying = false
+    const apply = () => {
+      // Setting and lifting a restriction notify tools/change, which calls this again.
+      if (applying) return
+      const parent = scopeParentOf(agent)
+      const extra = granted().filter(name => !base.includes(name) && agent.ctx.tools.get(name, parent))
+      const allow = [...base, ...extra], names = allow.join(' ')
+      if (binding.allow?.names === names) return
+      applying = true
+      try {
+        // The new restriction is set before the old one is lifted, so a failure leaves the old one in force, never none.
+        const dispose = agent.ctx.tools.restrict({ allow })
+        const previous = binding.allow
+        binding.allow = { names, dispose, apply }
+        previous?.dispose()
+      } finally { applying = false }
+    }
+    apply()
+    binding.disposers.push(() => { binding.allow?.dispose(); binding.allow = undefined })
+  }
+  /** Sets each decorated Session's tool restriction again, after the granted tools or the profile's tools changed. */
+  refreshTools(): void {
+    for (const [agent, binding] of this.bindings) {
+      try { binding.allow?.apply() }
+      catch (error) { this.ctx.logger.warn('dsh-superagent could not update the tools of Session %s: %s', agent.id, String(error)) }
+    }
+  }
+  /**
+   * The profile's tools a person may grant the main Session or Executor Sessions, from DSH's global view, and the tools each
+   * role has without a grant. DSH declares no tool as reading only, so none is marked safe; the panel names the risk of every grant.
+   */
+  toolOptions(): ToolOptions {
+    let definitions: readonly { name: string; description: string }[] = []
+    try { definitions = this.ctx.tools.definitions() } catch { /* The tool registry is not ready; nothing to offer yet. */ }
+    const available = definitions.map(({ name, description }) => ({ name, description: description.replace(/\s+/g, ' ').trim().slice(0, 300) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+    return { available, base: { eval: MAIN_TOOLS, executor: WORK_TOOLS } }
   }
   /**
    * A subagent of an Executor Session, or of one of its subagents, which runs under DSH's `standard` preset with the worker's
@@ -380,7 +436,9 @@ export class Sessions {
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
     if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return
-    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId), subagent: true })
+    const binding: SessionBinding = { disposers: [], subagent: true }
+    this.bindings.set(agent, binding)
+    binding.disposers.push(...this.workOnly(agent, ticketId, binding))
   }
   /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
   private bindSkills(binding: SessionBinding, version: PromptVersion): void {
