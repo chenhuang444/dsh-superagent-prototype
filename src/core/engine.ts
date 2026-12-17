@@ -220,6 +220,15 @@ export class Engine {
    */
   note(ticketId: string, text: string): Ticket { return this.repo.atomic(() => this.tickets.note(ticketId, text)) }
   /**
+   * A worker's message to another live ticket of its requirement group, delivered as a persistent peer Input that wakes
+   * the target worker. Peer messages are teammate data, never new authority; they cannot resume an ended ticket.
+   * @returns the target ticket and queued Input.
+   * @throws UserError when either ticket is unknown, the sender is not in a group, the target is outside it, ended or the sender.
+   */
+  messagePeer(ticketId: string, toTicketId: string, text: string): { ticketId: string; inputId: string } {
+    return this.repo.atomic(() => this.tickets.messagePeer(ticketId, toTicketId, text))
+  }
+  /**
    * An Executor's hand-back of a message that reached its ticket but asks for more than it: see `Evals.handback`.
    * @returns whether it was queued for Eval: false while another ticket still decides it, and for one this ticket did not decide (see `Evals.handback`).
    * @throws UserError when the ticket or trigger is unknown, the trigger did not reach the ticket, or the ticket already handed it back.
@@ -274,4 +283,4 @@ export type EngineForPeople = Pick<Engine, 'stopTicket' | 'retryTicket' | 'reeva
 export type EngineForSettings = Pick<Engine, 'policyChanged'>
 /** What the Executor tells the Engine, and what its workers ask of it. */
 export type EngineForExecutor = Pick<Engine, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed'
-  | 'assignmentInterrupted' | 'report' | 'markUnrelated' | 'handback' | 'switchTier' | 'followForContext' | 'reply'>
+  | 'assignmentInterrupted' | 'report' | 'markUnrelated' | 'handback' | 'switchTier' | 'followForContext' | 'reply' | 'messagePeer'>

@@ -4,7 +4,7 @@ import { act } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at } from './fixtures/panel.tsx'
-import { server, problemOf, droppedReply } from './fixtures/panel-server.ts'
+import { server, problemOf, droppedReply, useGitlabSource } from './fixtures/panel-server.ts'
 
 usePanel()
 it('shows each Source\'s state on the Source status and opens its settings from a setup problem', async () => {
@@ -91,6 +91,35 @@ it('renders each Source\'s settings from its kind\'s fields and saves one Source
   await act(async () => { github.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
   expect(server.settings.sources.github).toMatchObject({ enabled: false })
   expect(server.revisions['source:github']).toBe(6)
+})
+
+it('renders the GitLab Source\'s companion repositories as a five-column rows field and saves them', async () => {
+  useGitlabSource({ repos: [{ id: 'web', project: 'acme/web', description: '前端 web 应用' }] })
+  at({ page: 'settings', query: { group: 'source' } })
+  await mount()
+  const card = () => document.getElementById('dt-source-gitlab')!
+  expect(card().textContent).toContain('其他仓库（companion）')
+  const rows = () => [...card().querySelectorAll('.dt-rows-item')]
+  const inputs = (row: Element) => [...row.querySelectorAll('input')].map(input => [input.getAttribute('aria-label'), input.value])
+  expect(card().querySelector('.dt-rows')?.getAttribute('style')).toContain('--dt-columns: 5')
+  expect(rows()).toHaveLength(1)
+  expect(rows()[0]!.querySelector('.dt-row-label')?.textContent).toBe('web')
+  expect(inputs(rows()[0]!)).toEqual([['项目', 'acme/web'], ['说明', '前端 web 应用'], ['准备命令', ''], ['清理命令', '']])
+  await click([...card().querySelectorAll('button')].find(button => button.textContent === '添加')!)
+  expect(rows()).toHaveLength(2)
+  expect(inputs(rows()[1]!)).toEqual([['仓库 id', ''], ['项目', ''], ['说明', ''], ['准备命令', ''], ['清理命令', '']])
+  const added = () => rows()[1]!.querySelectorAll<HTMLInputElement>('input')
+  await type(added()[0]!, 'proto')
+  await type(added()[1]!, 'acme/proto')
+  await type(added()[2]!, '协议定义')
+  await act(async () => { card().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
+  const saved = server.requests.find(request => request.path === 'settings/source:gitlab')
+  expect(saved?.method).toBe('PUT')
+  expect((saved?.body as { value: { enabled: boolean; config: { repos: unknown[] } } }).value.config.repos).toEqual([
+    { id: 'web', project: 'acme/web', description: '前端 web 应用' },
+    { id: 'proto', project: 'acme/proto', description: '协议定义', prepare: '', cleanup: '' },
+  ])
+  expect(server.settings.sources.gitlab!.config).toMatchObject({ repos: [{ id: 'web' }, { id: 'proto', project: 'acme/proto' }] })
 })
 
 it('shows the account each CLI signs in as, and keeps a saved CLI on screen while dsh-superagent restarts', async () => {

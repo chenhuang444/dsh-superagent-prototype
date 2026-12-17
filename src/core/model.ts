@@ -7,6 +7,26 @@ export interface ActorRef { source: string; id: string }
 export interface ThreadRef { source: string; id: string }
 /** Write-only address on a thread; the address format belongs to the source. */
 export interface ChannelRef { source: string; thread: string; address: Record<string, string> }
+/**
+ * What a ticket does in its repository: `change` work edits it and opens or follows its review, while `context` work only
+ * reads it for reference and reports its findings to its peers. A single-repository ticket is always `change`.
+ */
+export type RepoRole = 'change' | 'context'
+/** One repository of a multi-repository request, in declaration order; the first is the group's primary repository. */
+export interface RepoTarget { id: string; role: RepoRole }
+/**
+ * Normalizes the repositories an accept declared: none means the primary repository alone; duplicates keep the first
+ * occurrence, an omitted role is `change`, and the result is always at least one repository.
+ */
+export function normalizeRepos(repos: readonly RepoTarget[] | undefined): RepoTarget[] {
+  const seen = new Set<string>()
+  const targets = (repos ?? []).flatMap(repo => {
+    if (seen.has(repo.id)) return []
+    seen.add(repo.id)
+    return [{ id: repo.id, role: repo.role }]
+  })
+  return targets.length ? targets : [{ id: 'main', role: 'change' }]
+}
 
 /** Stable key of a thread across the whole domain. */
 export const threadKey = (ref: ThreadRef): string => `${ref.source}:${ref.id}`
@@ -202,7 +222,12 @@ export interface Decision {
   /** Why, by code: one reason, or one for each Trigger of the batch it concerns. */
   reason: Reason[]
   strength: Strength
+  /** The primary ticket an accept created, or the ticket a stop names; a group's primary ticket when it created several. */
   ticketId?: string
+  /** Every ticket an accept created, in repository order; present only when it created a requirement group. */
+  ticketIds?: string[]
+  /** The requirement group an accept created; present only when it declared more than one repository. */
+  groupId?: string
   mandate?: Mandate
   /** Assessor-supplied audit data (rule assessments, direction, evidence). */
   audit?: Record<string, unknown>
@@ -257,6 +282,11 @@ export type TicketInput =
   | { id: string; kind: 'text'; text: string; at: string }
   /** A fact the main Session gave the ticket from other work: context, which asks for nothing and grants nothing. */
   | { id: string; kind: 'note'; text: string; at: string }
+  /**
+   * A message or ending event from another ticket of the same requirement group: context and data, never authority.
+   * It is delivered even while the worker waits for a person, since a teammate's report is not new authorization.
+   */
+  | { id: string; kind: 'peer'; from: string; text: string; at: string; repoId?: string; event?: 'ended' }
 
 /**
  * How a Policy change bears on a ticket: the rules it was accepted under that changed, with their instruction now, or no
@@ -273,6 +303,35 @@ export interface PolicyEffect {
 export type TicketEndBy = 'executor' | 'human'
 /** How a ticket ended: with its result, with its pull request merged or closed unmerged, with nothing to do, or stopped by a person. */
 export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped'
+/**
+ * How a requirement group ended: the common outcome when every ticket ended the same way, `completed` when every ticket
+ * completed or merged, and `mixed` otherwise.
+ */
+export type GroupOutcome = TicketOutcome | 'mixed'
+/**
+ * A requirement group: one request spanning more than one repository, with one ticket and one Executor per repository. It
+ * exists only when an accept declares several repositories; a single-repository request stays a lone ticket. Its first
+ * ticket is primary: it owns the request's source threads, sends the acknowledgement and delivers the group's final result.
+ * `name` is shared by the group (its directory and, later, a Gerrit topic); `directory` holds files its workers share.
+ */
+export interface Group {
+  id: string
+  name: string
+  directory: string
+  /** The group's tickets in declaration order, by repository and role; the first is primary. */
+  repos: { ticketId: string; repoId: string; role: RepoRole }[]
+  origin: { triggerId: string; triggerIds: string[] }
+  createdAt: string
+  updatedAt: string
+  ended?: { at: string; outcome: GroupOutcome }
+}
+/** The outcome a group ended with: the common outcome, `completed` when all completed or merged, else `mixed`. */
+export function groupOutcome(tickets: readonly Pick<Ticket, 'ended'>[]): GroupOutcome {
+  const outcomes = tickets.flatMap(ticket => ticket.ended ? [ticket.ended.outcome] : [])
+  const first = outcomes[0]
+  return first && outcomes.every(outcome => outcome === first) ? first
+    : outcomes.length > 0 && outcomes.every(outcome => outcome === 'completed' || outcome === 'merged') ? 'completed' : 'mixed'
+}
 /** A question for a person; `triggerId` is the human message that raised it, whose conversation it goes back to. */
 export interface Attention { id: string; question: string; triggerId?: string }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
@@ -303,7 +362,9 @@ export interface Ticket {
   updatedAt: string
   /** The Triggers it was accepted from: the one that started it, and the batch its Eval held. */
   origin: { triggerId: string; triggerIds: string[] }
-  /** What its Executor chose: its short name, directory and assignment text. */
+  /** The requirement group it is one repository of; absent for a single-repository ticket. */
+  groupId?: string
+  /** What its Executor chose: its short name, directory and assignment text, and the repository it works in. */
   execution?: Execution
   /** The latest failed delivery of an Input to its worker, until a delivery succeeds. */
   delivery?: { error: string; at: string }
@@ -318,12 +379,20 @@ export interface Follow { thread: string; own: boolean; closed?: { at: string; o
  * What its Executor chose: its short name, directory and assignment text, and, when the person who asked named one of the
  * Executor's model tiers, that tier and the model it held at acceptance, which the worker's Session starts with.
  */
-export interface Execution { name: string; directory: string; assignment: string; tier?: ExecutionTier }
+export interface Execution { name: string; directory: string; assignment: string; tier?: ExecutionTier
+  /** The repository this ticket works in; `main` when absent (records before multi-repository groups). */
+  repoId?: string
+  /** Its role in its group; `change` when absent. */
+  role?: RepoRole }
 export interface ExecutionTier { name: string; provider: string; model: string; reasoningEffort?: string }
 /** A tier's short label for people: its name and model, such as `ui · anthropic/claude-opus`. */
 export const tierLabel = (tier: ExecutionTier): string =>
   `${tier.name} · ${tier.provider}/${tier.model}${tier.reasoningEffort ? ` (${tier.reasoningEffort})` : ''}`
 
+/** The repository a ticket works in: its execution's `repoId`, else the primary `main` for records from before groups. */
+export const ticketRepoId = (ticket: Pick<Ticket, 'execution'>): string => ticket.execution?.repoId ?? 'main'
+/** Whether a ticket changes its repository (`change`) or only reads it for reference (`context`). */
+export const ticketRepoRole = (ticket: Pick<Ticket, 'execution'>): RepoRole => ticket.execution?.role ?? 'change'
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended
 /** How a ticket ended. */

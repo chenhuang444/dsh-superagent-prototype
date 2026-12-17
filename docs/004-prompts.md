@@ -13,7 +13,7 @@ A team can edit three team sections, add skills, and override every built-in sys
 | Delivery requirements | Evidence in pull requests, the auto-merge condition with its line threshold, and the commit author; without one, the Executor commits as the agent account's no-reply address |
 | Team skills | Knowledge the agents load when they need it, such as an `identities` skill that says which Feishu user is which GitHub account |
 
-The built-in text covers the roles, tool usage, host mechanics, authorization rules, and the GitHub and Feishu skills. It refers to the team sections by their headings instead of repeating them.
+The built-in text covers the roles, tool usage, host mechanics, authorization rules, and the Feishu skill and the deployment's forge skill. It refers to the team sections by their headings instead of repeating them.
 
 ### Built-in parts and templates
 
@@ -24,8 +24,10 @@ Overrides use these keys:
 | Shared instructions and roles | `runtime/shared`, `runtime/orchestrator`, `runtime/worker` |
 | Working instructions | `runtime/subscriptions`, `runtime/replies`, `runtime/dispatch`, `runtime/work`, `runtime/admission` |
 | Handoff instructions | `runtime/handoff/orchestrator`, `runtime/handoff/worker` |
-| Source skills | `skill/feishu`, `skill/github` |
+| Source skills | `skill/feishu`, `skill/github`, `skill/gitlab` |
 | Generated sections | `runtime/environment`, `runtime/policy`, `runtime/policy/none` |
+
+The text follows the deployment's forge. `prompts/<name>.md` is GitHub's text and every forge's default; `prompts/forge/<forge>/<name>.md` takes its place under that forge, and `prompts/forge/<forge>/team/<section>.md` does the same for a team section's default. GitLab has its own `admission.md` and its own workflow and team-default files, and a GitLab deployment registers `skill/gitlab` in place of `skill/github`; Feishu's skill is `skill/feishu`. The keys an override names do not change: an override of `runtime/admission` replaces the GitLab admission text on a GitLab deployment and the shared text on GitHub.
 
 The generated sections are editable templates. They must retain these placeholders:
 
@@ -53,12 +55,15 @@ The system prompt is assembled in this order:
 6. Handoff instructions.
 7. `runtime/environment`.
 8. `runtime/policy`, for the main Session only.
+9. For an Executor whose Ticket belongs to a requirement group, the dynamic requirement group section generated per Ticket, after its inferred-Ticket note and model-tier lines.
 
-Admission instructions come from `prompts/admission.md`. They describe proactive assessment and when an irrelevant candidate can be ignored from its card. `orchestrator_eval` returns context rather than repeating these instructions.
+Admission instructions come from `prompts/admission.md`, or `prompts/forge/gitlab/admission.md` on GitLab. They describe proactive assessment and when an irrelevant candidate can be ignored from its card. On a multi-repository deployment the GitLab text also describes choosing repositories: the candidate's `repositories` and `source_repo`, the `repos` declaration on an accept, and the `change` and `context` roles of a requirement group. `orchestrator_eval` returns context rather than repeating these instructions.
 
-The environment section gives the main Session deployment-wide values and each Executor its Ticket-specific values. The Policy section is regenerated from settings on every model request. It contains the Policy version, accept mode, the explicit-request exemption, and enabled rules as `- <name> (<id>): <instruction>`, or a statement that none is enabled. It is last so a Policy change leaves the preceding prompt text unchanged.
+The environment section gives the main Session deployment-wide values and each Executor its Ticket-specific values, including its repository, role and Group variables when it works in a requirement group. The Policy section is regenerated from settings on every model request. It contains the Policy version, accept mode, the explicit-request exemption, and enabled rules as `- <name> (<id>): <instruction>`, or a statement that none is enabled. It is last so a Policy change leaves the preceding prompt text unchanged. The requirement group section comes after the built-in sections and the per-Ticket lines, so a Group's details likewise leave the assembled built-in text unchanged.
 
-Executors also read DeepSeek Harness's coding prompt and the repository's `AGENTS.md`; the main Session does not. An inferred Ticket adds a final note limiting its Executor to the matched rules. Assignments and incoming messages arrive inline as Trigger cards, with resource pointers only for truncated content.
+The requirement group section, also called `runtime/group`, is not a built-in part. `Sessions.groupSection` builds it for each model request from the Ticket's Group, its peers and the shared directory: the Group's id, name and shared directory; the Ticket's repository and role; each peer's ticket id, repository, role, state, title and directory; and the rules that peer messages, ending events and shared files are teammate data rather than a person's request or new authority. It is never listed in `builtInParts` or stored in a prompt version, cannot be overridden through prompt settings, and is empty for every Ticket outside a Group, so a single-repository prompt is unchanged. As with every prompt, the host enforces the limits it describes.
+
+Executors also read DeepSeek Harness's coding prompt and the repository's `AGENTS.md`; the main Session does not. An inferred Ticket adds a final note limiting its Executor to the matched rules. A requirement-group Ticket's Executor additionally reads the dynamic requirement group section described above. Assignments and incoming messages arrive inline as Trigger cards, with resource pointers only for truncated content.
 
 Executors work unattended. Their tools exclude those that ask a person, present UI to them or change the profile, such as `ask_user_question`, `present` and `plugin_manager`.
 

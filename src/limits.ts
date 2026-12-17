@@ -9,6 +9,12 @@ export const LIMITS = {
   tiers: 10,
   tierHint: 200,
   extraTools: 100,
+  /** Companion repositories one deployment may configure beyond its primary repository. */
+  repos: 10,
+  /** Length of a companion repository's routing description. */
+  repoDescription: 500,
+  /** Length of a peer message a worker may send another ticket of its group. */
+  peerMessage: 4000,
   promptMaxChars: { min: 1000, max: 1_000_000 },
   admissionContextMaxPages: { min: 1, max: 100 },
   admissionContextTimeoutMs: { min: 1, max: 90_000 },

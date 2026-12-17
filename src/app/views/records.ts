@@ -1,16 +1,18 @@
 /** Shared view projections for triggers, tickets, threads, decisions, and channel links. */
 import { z } from 'zod'
-import { canRetry, followupOwners, latestReport, liveTicket, settled, threadKey, ticketStage, tierLabel, type ActorRef, type ChannelRef, type Decision,
-  type DecisionKind, type Thread, type ThreadFacts, type Ticket, type TicketStage, type Trigger } from '../../core/index.ts'
+import { canRetry, followupOwners, latestReport, liveTicket, settled, threadKey, ticketRepoId, ticketRepoRole, ticketStage, tierLabel, type ActorRef,
+  type ChannelRef, type Decision, type DecisionKind, type Group, type Thread, type ThreadFacts, type Ticket, type TicketStage, type Trigger }
+  from '../../core/index.ts'
 import { allowedSender, listedBot } from '../../policy.ts'
 import type { ChannelLink, Localized } from '../../sources/kind.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import { workerSessionId } from '../../executor/dsh.ts'
+import type { RepoAccount } from '../../deployment.ts'
 import type { Store } from '../store.ts'
 import { attribute, markdown, plain, preview, readable } from './text.ts'
 
 export type LinkTarget = (channel: ChannelRef) => ChannelLink
-export interface ViewHost { store: Store; sources: SourceRegistry; links: LinkTarget }
+export interface ViewHost { store: Store; sources: SourceRegistry; links: LinkTarget; /** The deployment's repository catalog, so a companion repository URL resolves to its own Thread in search. */ repos?: readonly RepoAccount[] }
 export const page = <T>(items: T[], offset: number, limit: number) => ({ items: items.slice(offset, offset + limit), total: items.length, next_offset: offset + limit < items.length ? offset + limit : null })
 const DAY = 86_400_000
 export const dayAgo = () => new Date(Date.now() - DAY).toISOString()
@@ -116,11 +118,22 @@ function ticketNote(ticket: Ticket, stage: TicketStage): { text: string; error: 
   if ((stage.action !== 'blocked' && stage.action !== 'failed') || !summary) return undefined
   return { text: preview(summary.split('\n')[0]!), error: stage.action === 'failed' }
 }
-export function ticketSummary(ticket: Ticket) {
+/**
+ * The panel's ticket row: its stage and counts, plus, for a ticket outside the primary repository or in a requirement group,
+ * its repository and role, and, when `group` is given, the group it belongs to (with whether this ticket is primary).
+ * A single `main` repository ticket has none of those fields, keeping its view unchanged.
+ */
+export function ticketSummary(ticket: Ticket, group?: Group) {
   const stage = ticketStage(ticket)
   const note = ticketNote(ticket, stage)
   const state = liveTicket(ticket) ? 'open' as const : 'ended' as const
+  const repoId = ticket.execution?.repoId
+  const primaryTicketId = group?.repos[0]?.ticketId
   return { id: ticket.id, title: ticket.title, state, ...stage, ...note ? { note } : {},
+    ...(ticket.groupId || (repoId && repoId !== 'main') ? { repo: { id: ticketRepoId(ticket), role: ticketRepoRole(ticket) } } : {}),
+    ...ticket.groupId ? { group_id: ticket.groupId } : {},
+    ...group ? { group: { id: group.id, name: group.name, primary: primaryTicketId === ticket.id,
+      ...primaryTicketId ? { primaryTicketId } : {} } } : {},
     actions: { retry: canRetry(ticket), stop: liveTicket(ticket) }, strength: ticket.mandate.strength, ended: ticket.ended,
     attention: ticket.attention && { ...ticket.attention, question: markdown(ticket.attention.question) },
       assignments: ticket.assignments.length, inputs: ticket.inputs.length, undelivered: ticket.undelivered.length,
@@ -131,6 +144,9 @@ export function ticketSummary(ticket: Ticket) {
     updatedAt: ticket.updatedAt }
 }
 export type TicketSummaryView = ReturnType<typeof ticketSummary>
+/** The requirement group of `ticket`, when it belongs to one the store holds. */
+export const groupOf = (store: Pick<Store, 'groups'>, ticket: Pick<Ticket, 'groupId'>): Group | undefined =>
+  ticket.groupId ? store.groups.get(ticket.groupId) : undefined
 function threadUrl(store: Store, thread: Thread): string | undefined {
   return attribute(thread.meta.url) ?? store.read.firstTrigger(thread.key)?.url
 }
@@ -139,7 +155,7 @@ export function threadFacts(store: Store, thread: Thread) {
   return { key: thread.key, source: thread.ref.source, title: threadTitle(store, thread), ...url ? { url } : {}, facts: (thread.meta.facts ?? {}) as ThreadFacts }
 }
 export type ThreadFactsView = ReturnType<typeof threadFacts>
-export const ticketLine = (view: Snapshot, ticket: Ticket) => ({ ...ticketSummary(ticket),
+export const ticketLine = (view: Snapshot, ticket: Ticket) => ({ ...ticketSummary(ticket, groupOf(view.store, ticket)),
   threads: view.threadsOf(ticket.id).map(thread => threadFacts(view.store, thread)) })
 export function threadTitle(store: Pick<Store, 'read'>, thread: Thread): string {
   const label = attribute(thread.meta.label)

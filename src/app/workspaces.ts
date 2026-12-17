@@ -4,7 +4,7 @@
  */
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { lstat, readdir, realpath, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
 import { UserError } from '../core/errors.ts'
 import type { HealthEntry } from '../infra/health.ts'
@@ -68,7 +68,7 @@ export const needsAttention = (state: WorkspaceState): boolean => state === 'ski
 
 /** Host dependencies used by `Workspaces`. */
 export interface WorkspacesHost {
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
+  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys' | 'groups'>
   readonly subprocess: SubprocessRuntime
   readonly stateDir: string
   readonly lifetime: AbortSignal
@@ -78,6 +78,8 @@ export interface WorkspacesHost {
   paused(): boolean
   /** The execution environment of a cleanup command: the ticket's, or for a directory no ticket names, the deployment's with its name and path. */
   environment(target: { ticket?: Ticket; name: string; directory: string }): Record<string, string>
+  /** The cleanup command for `ticket`'s repository, which may override the global `executor.cleanup`; the global one when absent. */
+  cleanupCommand?(ticket?: Ticket): string
   now?(): number
 }
 
@@ -124,6 +126,8 @@ export class Workspaces {
   constructor(private readonly host: WorkspacesHost) {}
   private now(): number { return this.host.now?.() ?? Date.now() }
   private settings(): Settings['executor'] { return this.host.store.settings().executor }
+  /** The cleanup command that applies to `ticket` (or to a directory no ticket names): its repository's override, else the global one. */
+  private cleanupFor(ticket?: Ticket): string { return (this.host.cleanupCommand?.(ticket) ?? this.settings().cleanup).trim() }
   root(): string { return executionRoot(this.host.store.settings(), this.host.stateDir) }
   /** Runs a pass now and then every `CLEANUP_INTERVAL_MS`. */
   start(): void {
@@ -171,7 +175,13 @@ export class Workspaces {
   /** The directories under the execution root, and the directories of tickets there that a cleanup removed. */
   private async entries(): Promise<Entry[]> {
     const root = this.root()
-    const names = await readdir(root, { withFileTypes: true }).then(items => items.filter(item => item.isDirectory()).map(item => item.name),
+    // A requirement group's shared directory lives under the state directory, outside the default execution root. If an
+    // operator sets the execution root to include it, its directory (and any ancestor of a group directory) is still no
+    // ticket workspace and is never listed, scanned or cleaned.
+    const shared = this.host.store.groups.list().flatMap(group => group.directory ? [resolve(group.directory)] : [])
+    const coversShared = (directory: string) => shared.some(groupDir => groupDir === directory || groupDir.startsWith(`${directory}${sep}`))
+    const names = await readdir(root, { withFileTypes: true }).then(items => items.filter(item => item.isDirectory() && !coversShared(resolve(root, item.name)))
+      .map(item => item.name),
       (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return [] as string[]; throw error })
     const tickets = new Map<string, Ticket>()
     // Newest first, so the newest ticket of a reused name wins.
@@ -200,7 +210,7 @@ export class Workspaces {
     if (liveTicket(ticket)) return { state: 'active' }
     // A failure from before the ticket last ended is history: the ticket resumed since, and its retention period starts again.
     if (record?.state === 'failed' && record.at >= (ticket.ended?.at ?? ''))
-      return { state: 'failed', ...record.command === commandKey(this.settings().cleanup) ? { reason: 'retried' } : {} }
+      return { state: 'failed', ...record.command === commandKey(this.cleanupFor(ticket)) ? { reason: 'retried' } : {} }
     if ((this.dueAt(ticket) ?? Infinity) > this.now()) return { state: 'retained' }
     if (resumeWaits(ticket)) return { state: 'skipped', reason: 'waiting' }
     if (this.facts.get(entry.name)?.changedCount) return { state: 'skipped', reason: 'changed' }
@@ -242,14 +252,15 @@ export class Workspaces {
       this.scannedAt = new Date(this.now()).toISOString()
     })().finally(() => { this.scanning = undefined })
   }
-  /** Scans, then cleans each due directory, unless processing is paused or no cleanup command is set. */
+  /** Scans, then cleans each due directory whose cleanup command is set, unless processing is paused. */
   private async pass(): Promise<void> {
     try {
       await this.scan()
-      const command = this.settings().cleanup.trim()
-      if (command && !this.host.paused()) {
+      if (!this.host.paused()) {
         for (const entry of await this.entries()) {
           if (this.host.lifetime.aborted) return
+          // A repository's own cleanup command may apply where the global one is empty, or the reverse: each directory checks its own.
+          if (!this.cleanupFor(entry.ticket)) continue
           const { state, reason } = this.stateOf(entry)
           // A failed cleanup runs again on its own only once the command changed.
           if (state === 'due' || (state === 'failed' && reason !== 'retried'))
@@ -301,7 +312,7 @@ export class Workspaces {
     this.facts.set(name, fresh)
     if (!force && fresh.changedCount) throw new UserError('workspaceChanged', { name })
     if (!force && ticket && resumeWaits(ticket)) throw new UserError('workspaceWaiting', { name })
-    const command = this.settings().cleanup.trim()
+    const command = this.cleanupFor(ticket)
     if (!command && !force) throw new UserError('noCleanupCommand')
     await this.inside(directory)
     const base = { command: commandKey(command), ...ticket ? { ticketId: ticket.id } : {}, ...force ? { forced: true as const } : {} }
@@ -356,8 +367,9 @@ export class Workspaces {
       : row.state === value)
     const counts = Object.fromEntries(WORKSPACE_FILTERS.map(value => [value, rows.filter(row => selects(row, value)).length])) as Record<WorkspaceFilter, number>
     const executor = this.settings()
+    const cleanup = !!this.cleanupFor(undefined) || entries.some(entry => !!this.cleanupFor(entry.ticket))
     return { root: this.root(), scannedAt: this.scannedAt ?? null, scanning: !!this.scanning, retentionDays: executor.retentionDays,
-      cleanupCommand: !!executor.cleanup.trim(), counts, items: rows.filter(row => selects(row, filter)) }
+      cleanupCommand: cleanup, counts, items: rows.filter(row => selects(row, filter)) }
   }
 }
 export type WorkspacesView = Awaited<ReturnType<Workspaces['view']>>

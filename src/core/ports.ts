@@ -1,6 +1,6 @@
 /** Ports the core depends on. Sources, policies, assessors, executors, and channels are project-specific. */
-import type { Assignment, ChannelRef, Decision, DecisionKind, Mandate, MandateBasis, Strength, Thread, Ticket, TicketEndBy, TicketOutcome, Trigger }
-  from './model.ts'
+import type { Assignment, ChannelRef, Decision, DecisionKind, Group, GroupOutcome, Mandate, MandateBasis, RepoTarget, Strength, Thread, Ticket,
+  TicketEndBy, TicketOutcome, Trigger } from './model.ts'
 import type { Reason } from './reasons.ts'
 
 /** Gate admission result: either inadmissible with a reason code, or admissible with strength and MandateBasis. */
@@ -42,11 +42,12 @@ export type AssessmentOutcome =
   | { kind: 'unavailable'; reason: string | Reason; audit?: Record<string, unknown> }
   /**
    * An accept: `rules` the assessment matched, `name` the ticket's requested short name, `note` a routing note for its worker,
-   * `tier` the Executor model tier the requester asked for, and `answer` when only answer rules matched, so the ticket
-   * researches and answers without changing code.
+   * `tier` the Executor model tier the requester asked for, `repos` the repositories the work spans (one ticket per
+   * repository; more than one creates a requirement group, omitted means the primary repository alone), and `answer` when
+   * only answer rules matched, so the ticket researches and answers without changing code.
    */
   | { kind: 'accept'; title: string; scope: string; reason: string | Reason; acknowledgement?: string; rules?: string[]; audit?: Record<string, unknown>;
-    name?: string; note?: string; tier?: string; answer?: true }
+    name?: string; note?: string; tier?: string; repos?: RepoTarget[]; answer?: true }
   | { kind: 'stop'; ticketId: string; reason: string | Reason; audit?: Record<string, unknown> }
 
 /** Semantic judgement. `request` queues the assessment, idempotently per `evalId`; the outcome returns through `Engine.decide`. */
@@ -92,6 +93,10 @@ export interface DomainEvents {
   'eval.started': { evalId: string; threadKey: string; triggerIds: string[]; strength: Strength }
   'decision.recorded': { decisionId: string; kind: DecisionKind; threadKey: string }
   'ticket.created': { ticketId: string; decisionId: string; strength: Strength }
+  /** A requirement group was created with one ticket per declared repository; its first ticket is primary. */
+  'group.created': { groupId: string; ticketIds: string[] }
+  /** Every ticket of a requirement group ended; one user-facing end notice and one final result follow. */
+  'group.ended': { groupId: string; ticketIds: string[]; outcome: GroupOutcome }
   'ticket.resumed': { ticketId: string; triggerId: string }
   'ticket.ended': { ticketId: string; by: TicketEndBy; outcome: TicketOutcome; reason?: string }
   'assignment.started': { ticketId: string; assignmentId: string }
@@ -134,5 +139,10 @@ export interface Repositories {
     get(id: string): Decision | undefined
     save(decision: Decision): void
     byThread(key: string): Decision[]
+  }
+  groups: {
+    get(id: string): Group | undefined
+    save(group: Group): void
+    list(): Group[]
   }
 }

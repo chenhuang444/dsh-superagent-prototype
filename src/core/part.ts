@@ -1,9 +1,13 @@
 /** Shared base class and configuration for Engine domain parts. */
 import { UserError } from './errors.ts'
 import { followupOwners, reached, threadKey } from './model.ts'
-import type { Thread, ThreadRef, Ticket, Trigger } from './model.ts'
+import type { Group, RepoTarget, Thread, ThreadRef, Ticket, Trigger } from './model.ts'
 import type { Assessor, AssessmentOutcome, DomainEvent, DomainEvents, Executor, Outbox, Policy, Repositories, SourceScope } from './ports.ts'
 
+/** The accept outcome an Engine creates tickets for. */
+export type AcceptOutcome = Extract<AssessmentOutcome, { kind: 'accept' }>
+/** What a ticket's preparation callback knows besides the ticket: its group (when multi-repository), repository and whether it is primary. */
+export interface PreparedTicketContext { group?: Group; repo: RepoTarget; primary: boolean }
 export interface EngineOptions {
   repo: Repositories
   policy: () => Policy
@@ -12,7 +16,9 @@ export interface EngineOptions {
   assessor: Assessor
   executor: Executor
   outbox: Outbox
-  prepareTicket?: (ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>) => Ticket
+  /** Chooses a multi-repository group's shared name and directory before its tickets are prepared. */
+  prepareGroup?: (group: Group, outcome: AcceptOutcome) => Group
+  prepareTicket?: (ticket: Ticket, outcome: AcceptOutcome, context?: PreparedTicketContext) => Ticket
   now?: () => string
   emit?: (event: DomainEvent) => void
   /** The code host's display name in fixed notes to workers, such as `GitHub`; GitHub when omitted. */
@@ -67,6 +73,12 @@ export abstract class EnginePart {
     this.options.emit?.({ type, at: this.now(), data } as DomainEvent)
   }
   protected require(ticketId: string): Ticket { const ticket = this.repo.tickets.get(ticketId); if (!ticket) throw new UserError('unknownTicket'); return ticket }
+  /** The requirement group `ticket` belongs to, when it is one repository of a multi-repository group. */
+  protected groupOf(ticket: Pick<Ticket, 'groupId'>): Group | undefined { return ticket.groupId ? this.repo.groups.get(ticket.groupId) : undefined }
+  /** Every stored ticket of `group`, in repository order. */
+  protected groupTickets(group: Group): Ticket[] {
+    return group.repos.flatMap(({ ticketId }) => { const ticket = this.repo.tickets.get(ticketId); return ticket ? [ticket] : [] })
+  }
   /** Returns the stored Thread or an unsaved empty Thread aggregate. */
   protected thread(ref: ThreadRef): Thread {
     const k = threadKey(ref)

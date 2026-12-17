@@ -1,11 +1,14 @@
 import { AGENT } from './fixtures/gitlab-identity.ts'
 import { expect, it } from 'vitest'
 import { key } from '../src/core/index.ts'
+import { repoOf } from '../src/deployment.ts'
 import { gitlabKind } from '../src/sources/gitlab.ts'
-import { branchCiTrigger, gitlabChannel, isHumanUser, itemTrigger, ItemSchema, mentions, noteKind, NoteSchema, noteTrigger }
+import { branchCiTrigger, ciTrigger, gitlabChannel, isHumanUser, itemTrigger, ItemSchema, mentions, noteKind, NoteSchema, noteTrigger, threadId }
   from '../src/sources/gitlab-trigger.ts'
-import { testGitlabDeployment } from './fixtures/deployment.ts'
-import { diffNote, issue, mr, note, WEB } from './fixtures/gitlab.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import { testGitlabDeployment, testGitlabRepo, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { diffNote, issue, mr, note, WEB, WEB_REPO, webIssue, webMr } from './fixtures/gitlab.ts'
 
 const ref = (iid: number, isMr = false) => ({ iid, isMr, url: `${WEB}/-/${isMr ? 'merge_requests' : 'issues'}/${iid}` })
 const individual = { id: 'aaaa1111', individual_note: true }
@@ -90,6 +93,67 @@ it('finds !12, #12 and the pages of Issues and MRs on any server', () => {
   expect(find('https://github.com/acme/widgets/pull/3').threads).toEqual([])
 })
 
+it('resolves page links against the repository catalog and never misreads a companion link as the primary repository', () => {
+  const find = gitlabKind.find!
+  const repos = [testGitlabRepo('main', 'acme/widgets'), testGitlabRepo('web', 'acme/web')]
+  // Without the catalog a page link keeps the old primary-repository reading.
+  expect(find(`${WEB_REPO}/-/merge_requests/12`).threads).toEqual(['gitlab:mr:12'])
+  // With it, a companion link names the companion repository and a primary link stays the primary repository.
+  expect(find(`${WEB_REPO}/-/merge_requests/12`, repos).threads).toEqual(['gitlab:web:mr:12'])
+  expect(find(`${WEB_REPO}/-/issues/7#note_2`, repos).threads).toEqual(['gitlab:web:issue:7'])
+  expect(find(`${WEB}/-/merge_requests/34`, repos).threads).toEqual(['gitlab:mr:34'])
+  // Project paths compare without case; an unconfigured project resolves to nothing rather than to the primary repository.
+  expect(find('https://gitlab.example.com/ACME/Web/-/merge_requests/12', repos).threads).toEqual(['gitlab:web:mr:12'])
+  expect(find('https://gitlab.example.com/acme/other/-/merge_requests/12', repos).threads).toEqual([])
+  // A link pasted with surrounding words or punctuation still resolves.
+  expect(find('see https://gitlab.example.com/acme/web/-/merge_requests/12, thanks', repos).threads).toEqual(['gitlab:web:mr:12'])
+  // Short references name the primary repository, and a `<repo>!<iid>` reference resolves no companion thread.
+  expect(find('!12', repos).threads).toEqual(['gitlab:mr:12'])
+  expect(find('#12', repos).threads).toEqual(['gitlab:issue:12'])
+  expect(find('web!12', repos).threads).toEqual([])
+  expect(find('web#12', repos).threads).toEqual([])
+  // The registry passes the catalog through to the kind: a companion link resolves to its own Thread, nothing else.
+  const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+  sources.register(gitlabKind)
+  expect(sources.find(`${WEB_REPO}/-/merge_requests/12`, repos)).toEqual({ threads: ['gitlab:web:mr:12'], terms: [] })
+  expect(sources.find('https://gitlab.example.com/acme/other/-/issues/3', repos)).toEqual({ threads: [], terms: [] })
+  expect(sources.find('!12', repos)).toEqual({ threads: ['gitlab:mr:12'], terms: [] })
+  expect(sources.find(`${WEB_REPO}/-/merge_requests/12`)).toEqual({ threads: ['gitlab:mr:12'], terms: [] })
+})
+
+it('names a companion repository in its Thread, Trigger, channel address and meta, leaving the primary repository\'s forms unchanged', () => {
+  const web = { id: 'web', project: 'acme/web' }
+  expect(threadId(true, 7, 'web')).toBe('web:mr:7')
+  expect(threadId(false, 7, 'main')).toBe('issue:7')
+  const webRef = { iid: 7, isMr: true, url: `${WEB_REPO}/-/merge_requests/7`, repo: web }
+  const noted = noteTrigger(NoteSchema.parse(note(5, 'alice', '@agent-bot please fix')), individual, webRef, AGENT)!
+  expect(noted).toMatchObject({ id: key('gitlab-note', 'web:mr:7', '5'), threads: [{ source: 'gitlab', id: 'web:mr:7' }],
+    channel: { thread: 'gitlab:web:mr:7', address: { kind: 'mr', iid: '7', discussion: 'aaaa1111', note: '5', repo: 'web', project: 'acme/web' } },
+    meta: { iid: 7, isMr: true, kind: 'note', noteId: 5, discussionId: 'aaaa1111', individual: true, repoId: 'web' } })
+  const opened = itemTrigger(ItemSchema.parse(webMr(12, { description: 'Ping @agent-bot' })), true, AGENT, web)
+  expect(opened).toMatchObject({ id: key('gitlab-mr', 'web:12'), threads: [{ source: 'gitlab', id: 'web:mr:12' }],
+    channel: { thread: 'gitlab:web:mr:12', address: { kind: 'mr', iid: '12', description: 'true', repo: 'web', project: 'acme/web' } },
+    meta: { iid: 12, isMr: true, kind: 'mr', repoId: 'web', mrAuthor: 'carol' } })
+  const filed = itemTrigger(ItemSchema.parse(webIssue(9)), false, AGENT, web)
+  expect(filed).toMatchObject({ id: key('gitlab-issue', 'web:9'), threads: [{ source: 'gitlab', id: 'web:issue:9' }],
+    channel: { thread: 'gitlab:web:issue:9', address: { kind: 'issue', iid: '9', description: 'true', repo: 'web', project: 'acme/web' } },
+    meta: { iid: 9, isMr: false, kind: 'issue', repoId: 'web' } })
+  const pipeline = ciTrigger(webMr(12), 2, 'CI failed', web)
+  expect(pipeline).toMatchObject({ id: key('gitlab-ci', 'web:mr:12', '2'), threads: [{ source: 'gitlab', id: 'web:mr:12' }],
+    channel: { thread: 'gitlab:web:mr:12', address: { kind: 'mr', iid: '12', repo: 'web', project: 'acme/web' } },
+    meta: { iid: 12, isMr: true, repoId: 'web', ci: true, revision: 2 } })
+  const branch = branchCiTrigger('main', 1, 'CI failed', `${WEB_REPO}/-/pipelines/9`, web)
+  expect(branch).toMatchObject({ id: key('gitlab-ci', 'branch:web:main', '1'), threads: [{ source: 'gitlab', id: 'ci:web:main' }],
+    url: `${WEB_REPO}/-/pipelines/9`, meta: { ci: true, branch: 'main', revision: 1, repoId: 'web' } })
+  // A primary repository passed as `main` keeps the old forms with no repository fields.
+  expect(ciTrigger(mr(12), 1, 'x', { id: 'main', project: 'acme/widgets' })).toMatchObject({ id: key('gitlab-ci', 'mr:12', '1'), meta: { iid: 12, isMr: true, ci: true, revision: 1 } })
+  expect(ciTrigger(mr(12), 1, 'x', { id: 'main', project: 'acme/widgets' }).meta).not.toHaveProperty('repoId')
+  // Companion thread ids are accepted; a primary prefix is not, and malformed ids still name the form.
+  for (const id of ['mr:7', 'issue:7', 'web:mr:7', 'web:issue:7', 'ci:main', 'ci:web:main']) expect(gitlabKind.threadProblem!(id), id).toBeUndefined()
+  expect(gitlabKind.threadProblem!('main:mr:7')).toMatch(/gitlab:mr:<iid>/)
+  expect(gitlabKind.threadProblem!('web:topic:1')).toMatch(/gitlab:mr:<iid>/)
+})
+
 it('scopes Triggers onto the admission rows the observe switches open', () => {
   const config = gitlabKind.schema.parse({ observeComments: true })
   const scope = (meta: Record<string, unknown>) => gitlabKind.scope!({ meta }, config)
@@ -126,4 +190,17 @@ it('gives a ticket from an MR its iid and head ref, and leaves the Issue variabl
   expect(fromIssue).toMatchObject({ DSH_SUPERAGENT_GITLAB_ISSUE_IID: '12', DSH_SUPERAGENT_GITLAB_MR_IID: '', DSH_SUPERAGENT_GITLAB_MR_HEAD: '' })
   expect(Object.values(gitlabKind.environment!.values({ deployment: { ...deployment, gitlab: undefined }, config })).every(value => value === '')).toBe(true)
   expect(gitlabKind.facts!(deployment)).toMatchObject({ cli: { en: 'Current account @agent-bot' } })
+})
+
+it('names the ticket\'s repository in the project variables, defaulting to the primary repository', () => {
+  const deployment = testMultiRepoDeployment()
+  const config = gitlabKind.schema.parse({ repos: [{ id: 'web', project: 'acme/web' }] })
+  const trigger = itemTrigger(ItemSchema.parse(webMr(7)), true, AGENT, { id: 'web', project: 'acme/web' })
+  const values = (input: { ticket?: { repoId?: string }; repo?: ReturnType<typeof repoOf> }) => gitlabKind.environment!.values({ deployment, config, trigger, ...input })
+  expect(values({ ticket: { repoId: 'web' } })).toMatchObject({ DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/web', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '43',
+    DSH_SUPERAGENT_GITLAB_MR_IID: '7', DSH_SUPERAGENT_GITLAB_MR_HEAD: 'refs/merge-requests/7/head' })
+  expect(values({ repo: repoOf(deployment, 'web') })).toMatchObject({ DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/web', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '43' })
+  // A primary ticket and a deployment-wide environment name the primary repository.
+  expect(values({ ticket: { repoId: 'main' } })).toMatchObject({ DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '42' })
+  expect(values({})).toMatchObject({ DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '42' })
 })

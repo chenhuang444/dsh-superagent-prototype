@@ -51,6 +51,11 @@ export const USER_ERRORS = {
   promptPlaceholders: ['refused', 'The “{part}” template must keep {placeholders}, which the system fills in'],
   promptPartEmpty: ['refused', 'The “{part}” part cannot be empty; reset it to follow its built-in text'],
   sourceNotInstalled: ['refused', 'The {source} Source kind is not installed'],
+  peerNoGroup: ['refused', 'This ticket is not part of a multi-repository requirement group, so it has no peers to message'],
+  peerNotGroup: ['refused', 'That ticket is not a member of this ticket\'s requirement group'],
+  peerSelf: ['refused', 'A peer message needs another ticket of the group'],
+  peerEnded: ['refused', 'The peer ticket has ended and takes no more messages'],
+  groupNotReady: ['refused', 'The requirement group has not ended; send its result once every ticket ended'],
   noLabels: ['refused', 'This Source has no names to refresh'],
   nothingToSync: ['refused', 'The {source} Source\'s part of the Policy has nothing to sync from, or the Source is off or waiting for setup'],
 } as const satisfies Record<string, readonly ['missing' | 'refused', string]>

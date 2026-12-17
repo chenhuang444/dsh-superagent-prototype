@@ -1,5 +1,7 @@
 ## Context
 
+> **后续变更注记（2026-12-17，历史文字保留）：** 本 change 关于“一个部署只有一个 forge、不预留多 forge 数据结构”的边界，就**多仓库/多连接**工作而言已被 `openspec/changes/add-multi-repo-ticket-groups` 取代/扩展：新 change 落地了 `Deployment.repos` 与 `RepoAccount { forge, source, ... }`、按仓库实例化的 `ForgeReview`/`Forge.readPath`、组名 `Group.name` 作为未来 Gerrit topic、按仓库的 prepare/cleanup、以及组生命周期与合入唤醒。多 forge 同时启用与 Gerrit 实现本身仍不在本 change 范围，见 Non-Goals、D1 与 `add-multi-repo-ticket-groups` 的 D10。
+
 动机见 proposal.md 的 Why 一节，行为要求见 `specs/`。这里只记录影响做法的现状。
 
 - 核心层 `src/core` 不认识任何托管。Source 通过 `SourceKind`（`src/sources/kind.ts`）接入，飞书已经是一个与 GitHub 平级的 Source。
@@ -30,6 +32,7 @@
 
 **Non-Goals:**
 - 不让一个部署同时使用多个 forge，也不预留多 forge 的数据结构。
+  - **后续变更注记（2026-12-17）：** 这条“不预留多 forge 数据结构”的决定，就多仓库/多连接工作而言已被 `add-multi-repo-ticket-groups` 取代/扩展（`RepoAccount.forge/source`、按仓库的 `ForgeReview`/`readPath`、组名作 Gerrit topic、按仓库 prepare/cleanup、组生命周期；见该 change 的 D10）。一个部署同时启用多个 forge 的 worker 环境/提示词/skill 组合仍不在本次能力内，留待后续 Gerrit change。
 - 不改核心领域模型、SQLite schema 和 KV 格式。
 - 不支持 Gerrit SSH（`stream-events`、ssh push）。不对接 Gerrit Checks API，不处理默认分支的 CI。
 - 飞书项目 Source 不在本次范围，另起一个 change。
@@ -66,6 +69,8 @@ interface ForgeAccount { kind; login: string; email: string; repository: string;
 **为什么不把 forge 实现放在主插件里：** 各 forge 的代码本来就在 `src/sources/github*.ts` 中，并且依赖 SourceContext。放到 Source 插件里注册，GitHub 的代码基本不用挪位置，也符合 "`src/sources` 不 import `src/app`" 的依赖规则。
 
 **为什么由主插件的配置指定 forge，而不是"哪个 Source 启用就用哪个"：** setup 在 Source 插件注册之前就要运行，并且需要确定的输入。显式配置也让"选了 Gerrit 却没启用插件"可以被检测出来，见 forge-selection spec。
+
+**后续变更注记（2026-12-17，历史文字保留）：** D1 中“一个部署只有一个 forge、不预留多 forge 数据结构”的判断，对多仓库/多连接工作已被 `openspec/changes/add-multi-repo-ticket-groups` 取代/扩展：新 change 引入 `Deployment.repos` 与 `RepoAccount { forge, source, project, ... }`（每仓库带 forge 与来源），`ForgeReview.read/claim`、`Forge.readPath` 与 `resource.read` 按仓库实例化，`Group.name` 暴露为 `DSH_SUPERAGENT_GROUP_NAME` 供 Gerrit `push --topic` 使用，`RepoAccount.prepare/cleanup` 按仓库覆盖，组生命周期与 peer 结束唤醒与具体 forge 解耦。多 forge 同时启用仍不在本 change 及新 change 的实现范围内（见该 change D10 与 Non-Goals）。
 
 ### D2. setup 只依赖 forge 的纯函数，不依赖插件是否已注册
 

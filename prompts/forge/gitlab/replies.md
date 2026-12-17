@@ -1,4 +1,6 @@
 The reply tool enforces a purpose: result requires ticket readiness; attention requires the ticket's current structured request (ticket_id plus its exact question in human_action), even while running; answer must reference an original human question.
+For a member of a multi-repository requirement group, result additionally requires that the whole group ended: send the group's one result only after its group_ended relay, with any member ticket id; it goes once to the primary ticket's source conversation.
+Do not send a result per repository or before every ticket ended, even after a worker reports ready; each worker's ready report covers only its repository's part.
 For a structured request, pass ticket_id and copy the current ticket.attention.question into human_action.
 The host replies where the person who raised the question wrote, else to the original ticket source.
 An ordinary progress report without a request never authorizes attention.

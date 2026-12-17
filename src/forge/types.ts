@@ -5,7 +5,7 @@
  */
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { OutboundMessage, Ticket } from '../core/index.ts'
-import type { Deployment, Machine, Probe } from '../deployment.ts'
+import type { Deployment, Machine, Probe, RepoAccount } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { SourceContext } from '../sources/host.ts'
 
@@ -24,8 +24,8 @@ export interface ForgeAccount {
   /** The forge's web address, such as `https://github.com` or a GitLab server's URL. */
   web: string
 }
-/** What setup resolves for a forge: its account, the repository, and the forge-specific details (`github` or `gitlab`). */
-export type ForgeDeployment = Pick<Deployment, 'account' | 'repository' | 'github' | 'gitlab'>
+/** What setup resolves for a forge: its account, the repository catalog, and the forge-specific details (`github` or `gitlab`). */
+export type ForgeDeployment = Pick<Deployment, 'account' | 'repository' | 'repos' | 'github' | 'gitlab'>
 /** The parts of a deployment a forge's worker environment reads. */
 export type ForgeEnvironmentInput = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab'>
 /** One worker command shim: its name under the shim directory, and the shell body the shim runs. */
@@ -58,8 +58,8 @@ export interface ForgeEnvironment {
 export interface ForgeReview<R = unknown> {
   /** The `orchestrator_report` parameter that names the ticket's review, and its description for the tool schema. */
   param: { name: string; describe(account: ForgeAccount): string }
-  /** Reads review `number` before the report's transaction. */
-  read(ctx: SourceContext, number: number, signal: AbortSignal): Promise<R>
+  /** Reads review `number` in `repo` before the report's transaction. */
+  read(ctx: SourceContext, repo: RepoAccount, number: number, signal: AbortSignal): Promise<R>
   /** Claims a review `read` returned for `ticketId` under the forge's binding rules; returns the refusal, or undefined. */
   claim(ctx: SourceContext, ticketId: string, review: R): string | undefined
   /** The number of the review a ticket card names, if any. */
@@ -79,9 +79,12 @@ export interface Forge {
   resolve(machine: Machine, config: unknown, probe: Probe, path: string): Promise<Deployment>
   environment: ForgeEnvironment
   review: ForgeReview<never>
-  /** Reads a non-hidden file, or a directory listing, from the repository's default branch. */
-  readPath(commands: Commands, path: string, kind: 'file' | 'directory'): Promise<string>
-  /** The original records `orchestrator_read` serves under `prefix`, such as `github/`. */
+  /** Reads a non-hidden file, or a directory listing, from `repo`'s default branch. */
+  readPath(commands: Commands, repo: RepoAccount, path: string, kind: 'file' | 'directory'): Promise<string>
+  /**
+   * The original records `orchestrator_read` serves under `prefix`, such as `github/`; a forge whose deployment has
+   * several repositories accepts its repository id as the first path segment (`gitlab/<repoId>/…`) inside `resource`.
+   */
   resource: { prefix: string; read(commands: Commands, resource: string): Promise<unknown> }
   /** How tool descriptions write a Thread key of this forge's review or Issue, such as `github:<number>`. */
   threadExample: string

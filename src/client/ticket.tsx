@@ -1,8 +1,8 @@
-/** Ticket detail page: stage and actions, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. */
+/** Ticket detail page: stage and actions, requirement group, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. */
 import { useState, type ReactNode } from 'react'
-import { ApiError, usePoll, type TicketPageView } from './api.ts'
+import { ApiError, usePoll, type TicketGroupDetail, type TicketPageView } from './api.ts'
 import { DisclosureRow, Dot, Icon, Tag, type IconName } from './controls.tsx'
-import { decisionMark, reportDot, ticketMark } from './marks.ts'
+import { decisionMark, reportDot, ticketMark, ticketStateMark } from './marks.ts'
 import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
@@ -65,6 +65,27 @@ function Assignments({ ticket }: { ticket: TicketPageView }) {
       sessionId={item.ref} /></div>}
   </li>)}</ul>
 }
+/** The Tickets of the requirement group this Ticket belongs to: each repository, role, primary marker, state and a link to its peer. */
+function GroupSection({ group, current }: { group: TicketGroupDetail; current: string }) {
+  const { t, navigate } = usePanel()
+  return <Section title={t('groupSection')} count={group.repos.length} hint={t('groupHint')}>
+    <ul className="dt-list">{group.repos.map(peer => {
+      const mark = ticketStateMark(t, peer.state), self = peer.ticketId === current
+      return <li key={peer.ticketId} className={self ? 'dt-row dt-ticket dt-group-peer' : 'dt-row dt-link dt-ticket dt-group-peer'}
+        data-self={self ? 'true' : undefined}>
+        <div className="dt-ticket-stage"><StageMark state={mark.dot} icon={mark.icon} label={mark.label} /></div>
+        <div className="dt-ticket-body">
+          <div className="dt-row-title">{self ? <span className="dt-open-wrap">{peer.title}</span> : <button type="button"
+            className="dt-open" onClick={() => navigate({ page: 'execution', id: peer.ticketId })}>{peer.title}</button>}</div>
+          <div className="dt-row-meta dt-ticket-meta">
+            <Tag tone="outline">{peer.repoId} · {valueLabel(t, 'repoRole', peer.role)}</Tag>
+            {peer.primary && <Tag tone="neutral" title={t('groupPrimaryHint')}>{t('groupPrimaryTicket')}</Tag>}
+          </div>
+        </div>
+      </li>
+    })}</ul>
+  </Section>
+}
 function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: string }) {
   const { t, navigate } = usePanel()
   const { mandate, decision } = ticket
@@ -115,6 +136,9 @@ export function TicketPage({ id }: { id: string }) {
   const status = ticketMark(t, data)
   const actor = actorName(t, data.mandate.actor)
   const { legacy } = data.basis
+  const { repo } = data
+  // A detail view's group always lists its members; a summary group without them cannot reach this page.
+  const group = data.group && 'repos' in data.group ? data.group : undefined
   const undelivered = data.inputs.filter(input => !input.delivered)
   const failedText = /^(?:\w+Error|Error)\b[:：]/.test(data.summary)
   const failed = data.stage === 'person' && data.action === 'failed'
@@ -154,6 +178,7 @@ export function TicketPage({ id }: { id: string }) {
     {data.deliveryError && <p className="dt-banner dt-danger dt-mono">
       <span className="dt-banner-label">{t('deliveryFailedPrefix')}</span>{data.deliveryError}
     </p>}
+    {group && group.repos.length > 0 && <GroupSection group={group} current={data.id} />}
     <MandateDetails ticket={data} actor={actor} />
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
       <Hint>{data.deliveryError ? t('inputRetryHint') : data.paused ? t('inputPausedHint') : t('inputWaitingHint')}</Hint>
@@ -184,8 +209,11 @@ export function TicketPage({ id }: { id: string }) {
         <InputList inputs={data.inputs.filter(input => input.delivered)} />
       </Details>}
       <Details icon="hash" title={t('identifiers')}>
-        <KeyValues rows={[[t('ticketId'), <span className="dt-mono">{data.id}</span>], [t('executionDirectory'), <span
-          className="dt-mono">{data.directory ?? t('empty')}</span>],
+        <KeyValues rows={[[t('ticketId'), <span className="dt-mono">{data.id}</span>],
+          ...repo ? [[t('term.repo'), <><span className="dt-mono">{repo.id}</span> · {valueLabel(t, 'repoRole', repo.role)}
+            {group?.primary ? ` · ${t('repoPrimary')}` : ''}</>] as [string, ReactNode]] : [],
+          ...group ? [[t('term.group'), <>{group.name} · <span className="dt-mono">{group.id}</span></>] as [string, ReactNode]] : [],
+          [t('executionDirectory'), <span className="dt-mono">{data.directory ?? t('empty')}</span>],
           ...legacy && data.mandate.scope ? [[t('legacyAssignment'), <span
             className="dt-mono dt-clamp">{data.mandate.scope}</span>] as [string, ReactNode]] : []]} />
       </Details>

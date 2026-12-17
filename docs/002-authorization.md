@@ -39,9 +39,49 @@ A person can send an owned follow-up to Eval from the panel. If the main Session
 
 ### Context-only subscriptions
 
-An Executor can follow a related Thread, such as another Issue or pull request, for context. Its messages reach the Ticket but grant no authority or follow-up strength. Human messages there do not resume an ended Ticket unless the main Session attaches a message from that Thread. Notes from the main Session about other work are also context only.
+An Executor can follow a related Thread, such as another Issue or pull request, for context. Its messages reach the Ticket but grant no authority or follow-up strength. Human messages there do not resume an ended Ticket unless the main Session attaches a message from that Thread. Notes from the main Session about other work are also context only. The peer Tickets of a requirement group follow their source Threads this way, as described below.
 
 Human messages that reach no Ticket, including Threads whose Tickets were stopped by a person, take the Eval path. Bot messages take that path independently of their delivery to subscribed Tickets.
+
+## Requirement groups and repository roles
+
+An accept over more than one repository creates a requirement group, with one Ticket per repository ([001 Domain model](001-domain.md)). The rules below say what each Ticket is authorized to do. The host enforces them; prompt text only explains them.
+
+### Choosing repositories
+
+- An accept may declare `repos`: configured repositories from the deployment's catalog, each with role `change` or omitted, or `context`. An unknown repository or any other role refuses the accept, and no Ticket or Group is created.
+- A request from a repository-bound Source, which on GitLab is an Issue, merge request, comment or pipeline in a repository, must include its source repository and keep it first. If the declaration omits it, the host prepends it as `context`; if it appears later, the host moves it first and keeps its declared role. The host adds no other repository.
+- A request from a Source that no Trigger binds to a repository, such as Feishu or Feishu Project, has no source repository: its declared order stands, the first repository is the primary Ticket, and nothing is added.
+- The declared list is authoritative. The host adds no repository beyond the source-repository rule, and a single normalized repository creates an ordinary Ticket of role `change`, not a Group.
+- Each Ticket of a Group is created by the same accept Decision, under a Mandate with that accept's scope, matched rules and strength, and is further limited by its own repository and role. The Decision records `ticketId` (the primary Ticket), `ticketIds` and `groupId`.
+
+### Primary and peer Tickets
+
+- The first Ticket of a Group is primary. It owns the source Threads: it acknowledges the request once and its Executor decides human follow-ups there.
+- The other Tickets subscribe to the same source Threads for context only. Later messages reach them as context, but they own no follow-up there, are not resumed there and cannot acknowledge there. A person's message on a source Thread resumes only the primary Ticket, when its Mandate revalidates.
+- A comment on a peer's own review Thread reaches that peer's Executor, and a review's close or merge ends only the Ticket that follows it.
+- When the primary worker finds that a request belongs to a peer, it passes it on with `orchestrator_group_message`, or hands it back for a fresh Eval. Either way, follow-up ownership of the source Thread stays with the primary Ticket.
+
+### Roles: change and context
+
+- A `change` Ticket may edit its own repository, push its branch and open or bind its review, within its Mandate. A `ready` Report with no review ends it as completed, as for a single-repository Ticket.
+- A `context` Ticket is read-only. The host refuses its GitLab write tools other than `gitlab_reply` on its own repository's Issues and merge requests, refuses a review number in `orchestrator_report`, and ends it when it reports `ready` or `dropped`. It opens no review and pushes nothing; the prompts say so, and the host refuses the tools that would.
+- The role is not a process boundary. A `context` worker, like every worker, runs as the operator's OS user and can reach the filesystem and git directly. The role, like the other host checks, keeps calls within the Ticket and makes an over-reaching call fail; it does not sandbox the process.
+- A primary Ticket may itself have role `context` when the source repository is only read. It still owns the source Threads, acknowledges the request and carries the Group's result; its role limits only its own repository writes and review binding.
+
+### Peer messages, shared files and ending events
+
+- A peer Input from another Ticket of the Group, and anything a peer writes in the shared group directory, is teammate data. It is not a person's message, not a request and not authority to widen a Ticket's Mandate, repository or role. The worker prompt states this.
+- A peer message or ending event is delivered even while the target Ticket waits for a person after a `blocked` or `failed` Report. It does not end that hold, does not change the Ticket's stage, and does not resume an ended Ticket; the Ticket still waits for a person's message, a later Report or a retry.
+- Work outside a Ticket's repository or role is beyond its authority: the worker hands it back, or the primary worker passes it to the peer that owns it. A new scope needs a new accept; peer coordination cannot grant it.
+- A Ticket's end wakes its live peers with an ending event, so they can continue within their own Mandates, for example bumping a dependency after a base library's review merged. That event grants no authority of its own: one repository's merge does not authorize changes in another repository beyond the peer's Mandate, and a release or merge still needs a person or CI as the prompts say.
+
+### Group ending, reopening and the one result
+
+- Each Ticket ends by the ordinary rules and on its own. The Group ends when every Ticket ended, with the common outcome, `completed` when all Tickets completed or merged, else `mixed`. The Group's ending grants no Ticket new authority.
+- A person's message that resumes an ended Ticket also reopens its Group. Revalidation before resume checks the resumed Ticket's Mandate as described below; peers stay ended and are not resumed. The Group ends again once every Ticket ended again.
+- The Group's result may be sent only after the Group ended: `orchestrator_reply purpose=result` on any member Ticket is refused before that (`groupNotReady`). After the Group ended, any member Ticket's id may name it; it is sent once for the whole Group to the primary Ticket's source conversation, and the same text is delivered no second time. Sending it with a peer's id does not give the peer the source Thread or the result.
+- A Group's Tickets do not each send a review-end notice or a `ticket_ended` notice. When the Group ends, the host sends one `group_ended` message to the main Session, and one merged review notice per chat Channel when any of its reviews merged or closed. Single-repository Tickets keep their own notices.
 
 ## Strength
 
@@ -85,6 +125,8 @@ An automated reviewer using an ordinary account counts as a person to the host. 
 
 The main Session routes explicit candidates with `orchestrator_route`. One call can contain several accept, attach, stop or ignore decisions. Each item is processed independently: a refused item or a missing field does not prevent the others from running.
 
+On a multi-repository deployment, an accept item, or an accept the assessment records with `orchestrator_eval_decide`, may declare `repos: [{ repo_id, role? }]`. The host normalizes the declaration against the repository catalog and the Trigger's source repository as described under Requirement groups and repository roles; a refused declaration refuses that route item, and an assessment's accept records no Decision and creates no Ticket. An accept over several repositories creates the Group and its Tickets in one Decision, with one acknowledgement from the primary Ticket.
+
 An inferred candidate normally needs a full assessment. There is one shortcut: if its card clearly touches no enabled rule, such as plain chat or unrelated discussion, the main Session may ignore it directly. The Decision records `ignoredFromCard` to distinguish this from a rule assessment. The main Session reads the enabled rules in its Policy prompt section.
 
 Accepting an inferred candidate always requires an assessment. Direct accept refuses a Trigger that the gate did not admit as explicit.
@@ -101,7 +143,7 @@ The accept mode is part of the Policy:
 
 Explicit requests work in every mode. Start in `observe` and switch to `auto` after reviewing the recorded Decisions. Each assessment judges every enabled rule exactly once, whether it matches or not. A proactive accept requires at least one matching rule.
 
-Each rule describes a kind of proactive work. The Ticket's Mandate records the matched rules, and its Executor receives their names and instructions.
+Each rule describes a kind of proactive work. The Ticket's Mandate records the matched rules, and its Executor receives their names and instructions. A requirement group's Tickets each record the accept's matched rules, each further limited by its repository and role.
 
 For that Ticket, a rule's process and communication requirements override the defaults. A silence rule can suppress an acknowledgement; a review rule can name the required reviewer and approval before merge. Requirements that apply to every Ticket belong in team prompt sections instead.
 
@@ -112,6 +154,8 @@ New settings start with the default rules. Existing settings keep their own rule
 A rule of kind `answer` admits a question instead of a change. An assessment that matches only answer rules accepts without implementation intent or a settled target, so a question that leaves a design decision open, such as whether an RPC can take an optional parameter, still qualifies. Any matched change rule keeps the usual direction checks.
 
 The Mandate records that the Ticket only answers. Its Executor researches, changes no code and answers in the Thread with a `ready` Report, which ends the Ticket. The host refuses a pull request or merge request from it. A later request in the Thread for a deeper or different analysis stays within the Ticket, which can change model tier for it, as the Execution document describes. A request to implement is beyond the Ticket: its Executor hands it back, and the main Session can accept it as a Ticket of its own on the same Thread, with a model tier if the person names one.
+
+An answer-only accept may span several repositories. Every Ticket of the Group answers and stays read-only: it opens no review, its Executor refuses one, and it ends with its answer. The Group ends only after all its Tickets ended, and then sends one result; the GitLab admission prompt asks the assessor to declare the repositories such a request reads, preferably as `context`.
 
 ### Rules whose match is the request
 
@@ -143,7 +187,7 @@ A condition on what the Executor may do with its own result, such as when it may
 
 ## Resume and stop
 
-An ended Ticket keeps its Mandate. A person's message on one of its own Threads can resume the same work without a new Eval or Decision, regardless of who sent it. Bots and CI do not wake ended Tickets. The Executor decides whether the request fits the scope and ends the round if it does not.
+An ended Ticket keeps its Mandate. A person's message on one of its own Threads can resume the same work without a new Eval or Decision, regardless of who sent it. Bots and CI do not wake ended Tickets. The Executor decides whether the request fits the scope and ends the round if it does not. Resuming a member of a requirement group also reopens the Group; its peers stay ended, and the Group ends again once every Ticket ended again.
 
 Only three operations change a Mandate: accept creates it, a person's stop withdraws it, and failed revalidation revokes it. A Ticket stopped by a person stays ended and receives nothing more. Work requested there needs a new accept.
 

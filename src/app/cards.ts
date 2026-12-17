@@ -1,6 +1,6 @@
-/** Compact, bounded model-facing projections of triggers, tickets, threads, and decisions; full texts stay behind readable resources. */
-import { latestReport, reasonText, threadKey, ticketStage, tierLabel, type Decision, type Mandate, type Thread, type Ticket, type TicketInput,
-  type Trigger, type TriggerDisposition } from '../core/index.ts'
+/** Compact, bounded model-facing projections of triggers, tickets, threads, groups, and decisions; full texts stay behind readable resources. */
+import { latestReport, reasonText, threadKey, ticketRepoId, ticketRepoRole, ticketStage, tierLabel, type Decision, type Group, type Mandate, type Thread,
+  type Ticket, type TicketInput, type Trigger, type TriggerDisposition } from '../core/index.ts'
 import { reviewOf } from '../forge/review.ts'
 import { batchLine, inputResource } from '../executor/dsh.ts'
 
@@ -23,13 +23,39 @@ function cardState(ticket: Ticket): TicketCardState {
   if (stage.stage === 'person') return `person/${stage.action}`
   return stage.stage === 'idle' ? 'idle' : stage.stage === 'working' && stage.action ? 'working/queued' : 'working'
 }
+/** The repository and requirement-group fields a multi-repository ticket's card adds; a single `main` ticket has none. */
+function repoFields(ticket: Ticket) {
+  const repoId = ticket.execution?.repoId
+  if (!repoId || (repoId === 'main' && !ticket.groupId)) return {}
+  return { repo_id: ticketRepoId(ticket), repo_role: ticketRepoRole(ticket), ...(ticket.groupId ? { group_id: ticket.groupId } : {}) }
+}
 export function ticketCard(ticket: Ticket) {
   const ended = ticket.ended && { at: ticket.ended.at, by: ticket.ended.by, reason: ticket.ended.reason ?? ticket.ended.outcome }
   const { attention } = ticket
   return { ticket_id: ticket.id, title: ticket.title, state: cardState(ticket), strength: ticket.mandate.strength,
+    ...repoFields(ticket),
     ...reviewOf(ticket), ...(ended ? { ended } : {}), ...ticket.execution?.tier ? { executor_tier: tierLabel(ticket.execution.tier) } : {},
     ...(attention ? { attention: { question: attention.question, ...attention.triggerId ? { trigger_id: attention.triggerId } : {} } } : {}),
     preview: preview(latestReport(ticket)?.summary ?? ''), read: `ticket/${ticket.id}` }
+}
+/**
+ * A requirement group as the main Session and the panel read it: its name and shared directory, its end when every ticket
+ * ended, and its repositories in declaration order with each ticket's card state. Its `repositories[].primary` names the
+ * group's primary ticket (the first repository's), which is a different notion from the repository catalog's `primary`,
+ * which is `main` only; `primary` never appears on `ticketCard`.
+ */
+export function groupCard(group: Group, tickets: readonly Ticket[]) {
+  const byId = new Map(tickets.map(ticket => [ticket.id, ticket]))
+  const primaryId = group.repos[0]?.ticketId
+  return { group_id: group.id, name: group.name, ...group.directory ? { directory: group.directory } : {},
+    ...group.ended ? { ended: { at: group.ended.at, outcome: group.ended.outcome }, outcome: group.ended.outcome } : {},
+    repositories: group.repos.map(entry => {
+      const ticket = byId.get(entry.ticketId)
+      return { repo_id: entry.repoId, role: entry.role, ticket_id: entry.ticketId, title: ticket?.title ?? entry.ticketId,
+        state: ticket ? cardState(ticket) : 'unknown', primary: entry.ticketId === primaryId,
+        ...ticket?.ended ? { ended: { at: ticket.ended.at, by: ticket.ended.by, outcome: ticket.ended.outcome,
+          ...ticket.ended.reason ? { reason: ticket.ended.reason } : {} } } : {}, read: `ticket/${entry.ticketId}` }
+    }) }
 }
 /** Strips `policyVersion`, an internal hash that callers never query by. */
 const mandateOf = ({ policyVersion: _version, ...mandate }: Mandate) => mandate
@@ -78,7 +104,8 @@ export function threadCard(thread: Thread, label: string) {
 export function decisionCard(decision: Decision) {
   return { decision_id: decision.id, kind: decision.kind, reason: reasonText(decision.reason), strength: decision.strength,
     thread: decision.threadKey,
-    trigger_ids: decision.triggerIds, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}), at: decision.at,
+    trigger_ids: decision.triggerIds, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}),
+    ...(decision.ticketIds ? { ticket_ids: decision.ticketIds } : {}), ...(decision.groupId ? { group_id: decision.groupId } : {}), at: decision.at,
     read: `decision/${decision.id}` }
 }
 export function decisionDetails(decision: Decision) {

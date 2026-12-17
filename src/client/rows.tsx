@@ -12,6 +12,7 @@ export function TicketLine({ ticket, question, onChanged, context }: {
 }) {
   const { t, call, navigate } = usePanel()
   const status = ticketMark(t, ticket)
+  const { repo, group } = ticket
   const after = async (request: Promise<unknown>) => { await request; await onChanged?.() }
   const note = question && ticket.note && { ...ticket.note, text: readableMarkers(t, ticket.note.text) }
   const answer = ticket.reply && ticket.stage === 'person' && ticket.action === 'answer' ? ticket.reply : undefined
@@ -21,6 +22,9 @@ export function TicketLine({ ticket, question, onChanged, context }: {
       <div className="dt-row-title"><button type="button" className="dt-open" onClick={() => navigate({ page: 'execution',
         id: ticket.id })}>{ticket.title}</button></div>
       <div className="dt-row-meta dt-ticket-meta">
+        {repo && <Tag tone="outline" title={group ? `${t('groupSection')} · ${group.name}` : undefined}>
+          {repo.id} · {valueLabel(t, 'repoRole', repo.role)}</Tag>}
+        {group?.primary && <Tag tone="neutral" title={t('groupPrimaryHint')}>{t('groupPrimaryTicket')}</Tag>}
         {ticket.threads.map(thread => <ThreadChip key={thread.key} thread={thread} />)}
         {context && <ContextTag />}
         {ticket.undelivered > 0 && <LabelValue label={t('ticketUndeliveredLabel')} value={ticket.undelivered} />}

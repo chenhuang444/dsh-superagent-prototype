@@ -4,7 +4,7 @@ import { act } from 'react'
 import { expect, it } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, all, find, tab, click, type, text, field, at } from './fixtures/panel.tsx'
-import { MEMBER, server, ticketSummary, threadSummary, workspace } from './fixtures/panel-server.ts'
+import { MEMBER, server, ticketDetail, ticketSummary, threadSummary, workspace } from './fixtures/panel-server.ts'
 
 usePanel()
 it('lists Tickets under Execution by who they wait on, with the Executor state and its pause as an action', async () => {
@@ -73,6 +73,86 @@ it('shows a Ticket with its stage, its Mandate details with the Trigger and Deci
     'DSH_SUPERAGENT_GITHUB_NUMBER—'])
   await click(document.querySelector<HTMLElement>('.dt-trigger-link')!)
   expect(tab(zh['tab.trigger']).getAttribute('aria-selected')).toBe('true')
+})
+
+it('marks a multi-repository Ticket\'s repository, role and primary status on its list row', async () => {
+  server.tickets.open = [
+    ticketSummary({ id: 't1', title: '修复登录回归', repo: { id: 'web', role: 'change' },
+      group: { id: 'g-login', name: 'fix-login-abc123', primary: true } }),
+    ticketSummary({ id: 't2', title: '核对协议字段', repo: { id: 'proto', role: 'context' },
+      group: { id: 'g-login', name: 'fix-login-abc123', primary: false } }),
+  ]
+  await mount()
+  await click(zh['tab.execution'])
+  expect(all('.dt-list .dt-ticket .dt-tag').map(tag => tag.textContent)).toEqual(['web · 改动', '主工单', 'proto · 只读参考'])
+  await remount(en)
+  expect(all('.dt-list .dt-ticket .dt-tag').map(tag => tag.textContent)).toEqual(['web · Change', 'Primary ticket', 'proto · Reference only'])
+})
+
+it('shows a requirement group with each member\'s repository, role, state and a link to its peer Ticket', async () => {
+  const group = { id: 'g-login', name: 'fix-login-abc123', primary: true, primaryTicketId: 't1', repos: [
+    { ticketId: 't1', repoId: 'web', role: 'change' as const, title: '修复登录回归', state: 'working', primary: true },
+    { ticketId: 't2', repoId: 'proto', role: 'context' as const, title: '核对协议字段', state: 'person/review', primary: false },
+    { ticketId: 't3', repoId: 'docs', role: 'change' as const, title: '更新接口文档', state: 'merged', primary: false },
+  ] }
+  const summary = { id: group.id, name: group.name, primary: true }
+  server.tickets.open = [ticketSummary({ id: 't1', title: '修复登录回归', repo: { id: 'web', role: 'change' }, group: summary })]
+  server.ticketDetails.t1 = ticketDetail({ id: 't1', title: '修复登录回归', repo: { id: 'web', role: 'change' }, group })
+  server.ticketDetails.t2 = ticketDetail({ id: 't2', title: '核对协议字段', repo: { id: 'proto', role: 'context' },
+    group: { ...group, primary: false } })
+  await mount()
+  await click(zh['tab.execution'])
+  await click('修复登录回归')
+  expect(all('.dt-section-title').map(title => title.querySelector('.dt-section-name')?.textContent))
+    .toEqual([zh.groupSection, zh.mandateDetails, zh.undeliveredInputs, zh.subscribedThreads])
+  const peers = () => all('.dt-group-peer').map(row => ({ title: row.querySelector('.dt-row-title')?.textContent,
+    state: row.querySelector('.dt-stage')?.textContent, tags: [...row.querySelectorAll('.dt-tag')].map(tag => tag.textContent),
+    link: row.querySelector('button.dt-open')?.textContent }))
+  expect(peers()).toEqual([
+    { title: '修复登录回归', state: zh['stage.working'], tags: ['web · 改动', '主工单'], link: undefined },
+    { title: '核对协议字段', state: zh['stage.review'], tags: ['proto · 只读参考'], link: '核对协议字段' },
+    { title: '更新接口文档', state: zh['outcome.merged'], tags: ['docs · 改动'], link: '更新接口文档' },
+  ])
+  const identifiers = () => all('.dt-disclosure .dt-kv > div').map(row => [row.querySelector('dt')?.textContent,
+    row.querySelector('dd')?.textContent])
+  await click(zh.identifiers)
+  expect(identifiers()).toEqual([['工单 id', 't1'], ['仓库', 'web · 改动 · 主仓库'], ['需求组', 'fix-login-abc123 · g-login'],
+    ['执行目录的根目录', '/w/t1']])
+  await click('核对协议字段')
+  expect(server.requests.some(request => request.path === 'tickets/t2')).toBe(true)
+  expect(document.querySelector('.dt-page-title h2')?.textContent).toBe('核对协议字段')
+  expect(peers()).toEqual([
+    { title: '修复登录回归', state: zh['stage.working'], tags: ['web · 改动', '主工单'], link: '修复登录回归' },
+    { title: '核对协议字段', state: zh['stage.review'], tags: ['proto · 只读参考'], link: undefined },
+    { title: '更新接口文档', state: zh['outcome.merged'], tags: ['docs · 改动'], link: '更新接口文档' },
+  ])
+  await click(zh.identifiers)
+  expect(identifiers()).toEqual([['工单 id', 't2'], ['仓库', 'proto · 只读参考'], ['需求组', 'fix-login-abc123 · g-login'],
+    ['执行目录的根目录', '/w/t1']])
+  await remount(en)
+  expect(all('.dt-section-title').map(title => title.querySelector('.dt-section-name')?.textContent))
+    .toEqual([en.groupSection, en.mandateDetails, en.undeliveredInputs, en.subscribedThreads])
+  expect(peers()).toEqual([
+    { title: '修复登录回归', state: en['stage.working'], tags: ['web · Change', 'Primary ticket'], link: '修复登录回归' },
+    { title: '核对协议字段', state: en['stage.review'], tags: ['proto · Reference only'], link: undefined },
+    { title: '更新接口文档', state: en['outcome.merged'], tags: ['docs · Change'], link: '更新接口文档' },
+  ])
+  await click(en.identifiers)
+  expect(identifiers()).toEqual([['Ticket id', 't2'], ['Repository', 'proto · Reference only'],
+    ['Requirement group', 'fix-login-abc123 · g-login'], ['Ticket directory root', '/w/t1']])
+})
+
+it('keeps a single-repository Ticket free of repository and group metadata on its row and page', async () => {
+  await mount()
+  await click(zh['tab.execution'])
+  expect(all('.dt-list .dt-ticket .dt-tag')).toEqual([])
+  await click('修复回归')
+  expect(document.querySelector('.dt-group-peer')).toBeNull()
+  expect(all('.dt-section-title').map(title => title.querySelector('.dt-section-name')?.textContent))
+    .toEqual([zh.mandateDetails, zh.undeliveredInputs, zh.subscribedThreads])
+  await click(zh.identifiers)
+  expect(all('.dt-disclosure .dt-kv > div').map(row => row.querySelector('dt')?.textContent))
+    .toEqual([zh.ticketId, zh.executionDirectory])
 })
 
 it('reports a missing Ticket instead of rendering an empty page', async () => {

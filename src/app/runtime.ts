@@ -13,14 +13,14 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lockSync } from 'proper-lockfile'
-import { Engine, key, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
+import { Engine, key, reasonText, ticketRepoId, type ChannelRef, type EngineForSettings, type GroupOutcome, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { Commands } from '../infra/commands.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
 import type { SetupProblem } from '../setup.ts'
-import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../executor/dsh.ts'
+import { DshExecutor, sourceTrigger, ticketWorktreeName, workerSessionId } from '../executor/dsh.ts'
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
 import { KV } from '../kv.ts'
@@ -32,7 +32,7 @@ import { Prompts } from './prompts.ts'
 import { registerHttp, type HttpHost } from './http.ts'
 import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
-import { eventNotice, followupNotice } from './notices.ts'
+import { eventNotice, followupNotice, groupEndedRelay } from './notices.ts'
 import { useForgeTexts } from './context.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
@@ -119,7 +119,8 @@ export class Runtime extends Service implements SourceHost {
           .catch(() => { /* sync() records its failure in health. */ })
         return () => {}
       })
-      const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime }
+      const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime,
+        repos: () => setup.configured() ? setup.deployment.repos : [] }
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
       const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, forge: machine.forge, get masterId() { return runtime.masterId }, context: ctx,
@@ -133,10 +134,11 @@ export class Runtime extends Service implements SourceHost {
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
       const workspaces = this.workspaces = new Workspaces({ store, subprocess: ctx.subprocess, stateDir: machine.stateDir, lifetime: this.lifetime,
-        health: board.claim('workspaces'), paused: () => this.paused(), environment: target => this.cleanupEnvironment(target) })
+        health: board.claim('workspaces'), paused: () => this.paused(), environment: target => this.cleanupEnvironment(target),
+        cleanupCommand: ticket => this.cleanupCommand(ticket) })
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, workspaces, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
-        repliedTo: trigger => repliedTo({ store, sources }, trigger) })
+        prepareCommand: ticket => this.prepareCommand(ticket), repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.promptMaster(id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
@@ -144,7 +146,17 @@ export class Runtime extends Service implements SourceHost {
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor, forgeName: FORGE_NAMES[machine.forge],
-        outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
+        outbox,
+        // A requirement group's shared name and directory are chosen before its tickets are prepared: the group's name is
+        // its primary ticket's worktree name, and its directory sits under the state directory outside the ticket root.
+        prepareGroup: (group, outcome) => {
+          const name = ticketWorktreeName(outcome.name ?? '', group.repos[0]!.ticketId)
+          const directory = join(machine.stateDir, 'groups', name)
+          mkdirSync(directory, { recursive: true, mode: 0o700 })
+          return { ...group, name, directory }
+        },
+        prepareTicket: (ticket, outcome, context) => executor.prepare(ticket, outcome, context),
+        emit: event => {
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))
           if (notice) sessions.notify(...notice)
@@ -155,9 +167,12 @@ export class Runtime extends Service implements SourceHost {
           if (followup) sessions.relay(followup.id, followup.text)
           // A new ticket takes a directory, so the stale ones are looked at too.
           if (event.type === 'ticket.created') store.afterCommit(() => { workspaces.request() })
+          // A requirement group ends once every ticket ended: one merged channel notice, and one relay asking for its result.
+          if (event.type === 'group.ended' && setup.configured()) this.groupEnded(event.data.groupId, event.data.outcome)
           // Notify the ticket's conversations whenever it ends with its review (a pull request, a change) merged or closed.
+          // A group's tickets leave that to the group's single merged notice.
           const ended = event.type === 'ticket.ended' ? store.tickets.get(event.data.ticketId) : undefined
-          if (ended && setup.configured()) {
+          if (ended && !ended.groupId && setup.configured()) {
             const request = store.triggers.get(ended.origin.triggerId)?.text ?? ''
             for (const message of setup.forge.review.endNotices(ended, request, setup.deployment)) outbox.send(message)
           }
@@ -172,6 +187,7 @@ export class Runtime extends Service implements SourceHost {
         get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
         get meegoProblem() { return setup.meegoProblem }, receive: trigger => passes.receive(trigger) }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, sources,
+        get deployment() { return setup.deployment },
         forge: setup.forge, get forgeContext() { return runtime.context({ kind: setup.forge.source, health: [setup.forge.source] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
@@ -203,7 +219,9 @@ export class Runtime extends Service implements SourceHost {
   ticketEnvironment(ticket: Ticket): Variable[] {
     const trigger = sourceTrigger(this, ticket)
     const { setup: { deployment }, sources } = this
-    return ticketEnvironment({ deployment, sources, settings: this.store.settings(), ticket, ...trigger ? { trigger } : {} })
+    // A requirement-group ticket's environment names its group and shared directory besides its own repository and role.
+    const group = ticket.groupId ? this.store.groups.get(ticket.groupId) : undefined
+    return ticketEnvironment({ deployment, sources, settings: this.store.settings(), ticket, ...trigger ? { trigger } : {}, ...group ? { group } : {} })
   }
   /**
    * The environment of a cleanup command: a ticket's execution environment, or for a directory no ticket names, the
@@ -216,6 +234,49 @@ export class Runtime extends Service implements SourceHost {
     const variables = ticket ? this.ticketEnvironment(ticket)
       : environmentOf({ deployment: this.setup.deployment, sources: this.sources, settings, ticket: { id: '', name, directory } })
     return Object.fromEntries(variables.map(variable => [variable.key, variable.value]))
+  }
+  /** The prepare command for `ticket`: its repository's own prepare command when set, else the global `executor.prepare`. */
+  private prepareCommand(ticket: Ticket): string {
+    return this.repoCommand(ticket, 'prepare') ?? this.store.settings().executor.prepare.trim()
+  }
+  /** The cleanup command for `ticket` (or for a directory no ticket names): its repository's own, else the global `executor.cleanup`. */
+  private cleanupCommand(ticket?: Ticket): string {
+    return (ticket ? this.repoCommand(ticket, 'cleanup') : undefined) ?? this.store.settings().executor.cleanup.trim()
+  }
+  /** The non-empty prepare or cleanup command `ticket`'s repository overrides, if any. */
+  private repoCommand(ticket: Ticket, kind: 'prepare' | 'cleanup'): string | undefined {
+    if (!this.setup.configured()) return undefined
+    const repo = this.setup.deployment.repos.find(item => item.id === ticketRepoId(ticket))
+    const command = (kind === 'prepare' ? repo?.prepare : repo?.cleanup)?.trim()
+    return command || undefined
+  }
+  /**
+   * A requirement group ended: merge every ticket's review end notices into one notice per channel, and relay the
+   * `group_ended` payload to the main Session so it sends the group's one result. Each group ticket's own end notice was
+   * suppressed, so chat channels hear once per channel while single-ticket notifications stay as they were.
+   */
+  private groupEnded(groupId: string, outcome: GroupOutcome): void {
+    const group = this.store.groups.get(groupId)
+    if (!group) return
+    const tickets = group.repos.flatMap(entry => { const ticket = this.store.tickets.get(entry.ticketId); return ticket ? [ticket] : [] })
+    const primaryId = group.repos[0]?.ticketId ?? tickets[0]?.id
+    // One notice per channel, each ticket's sentence once, in repository order.
+    const merged = new Map<string, { channel: ChannelRef; texts: string[] }>()
+    for (const ticket of tickets) {
+      const request = this.store.triggers.get(ticket.origin.triggerId)?.text ?? ''
+      for (const message of this.setup.forge.review.endNotices(ticket, request, this.setup.deployment)) {
+        const channelKey = JSON.stringify(message.channel)
+        const entry = merged.get(channelKey) ?? { channel: message.channel, texts: [] }
+        if (!entry.texts.includes(message.text)) entry.texts.push(message.text)
+        merged.set(channelKey, entry)
+      }
+    }
+    for (const [channelKey, { channel, texts }] of merged) {
+      this.outbox.send({ id: key('group-terminal', group.id, channelKey, outcome), channel, text: texts.join(' '), kind: 'notice',
+        ...primaryId ? { ticketId: primaryId } : {} })
+    }
+    const relay = groupEndedRelay(this.store, group.id)
+    if (relay) this.sessions.relay(relay.id, relay.text)
   }
   checkSetup(): void { this.setup.check() }
   receive(trigger: Trigger): ReceiveResult { return this.passes.receive(trigger) }

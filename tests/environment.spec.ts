@@ -9,7 +9,13 @@ import { GIT_LOCATION, PROTECTED_COMMANDS, agentVariables, credentialHelper, run
   writeEnvironment }
   from '../src/infra/environment.ts'
 import { CliError } from '../src/infra/commands.ts'
-import { testDeployment, testGitlab, testGitlabDeployment } from './fixtures/deployment.ts'
+import { EXECUTOR_VARIABLES, GROUP_VARIABLES, REPO_VARIABLES, declaredVariables, environmentOf, ticketEnvironment } from '../src/app/execution-environment.ts'
+import type { Ticket } from '../src/core/index.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
+import { gitlabKind } from '../src/sources/gitlab.ts'
+import { githubKind } from '../src/sources/github.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { gitlabEnvironment } from '../src/forge/gitlab-environment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
@@ -350,5 +356,98 @@ describe('the repository the host\'s environment names', () => {
       for (const name of GIT_LOCATION) expect(env, name).not.toHaveProperty(name)
       expect(env.GIT_CEILING_DIRECTORIES).toBe(dir)
     } finally { vi.unstubAllEnvs() }
+  })
+})
+
+describe('execution environment variables', () => {
+  const settingsOf = (repos: unknown[] = []) =>
+    SettingsSchema.parse({ sources: { gitlab: { enabled: true, config: { url: 'https://gitlab.example.com', project: 'acme/widgets', repos } } } })
+  const registryOf = (settings: ReturnType<typeof SettingsSchema.parse>) => {
+    const sources = new SourceRegistry(() => settings)
+    sources.register(gitlabKind)
+    return sources
+  }
+  const ticketOf = (fields: Partial<Ticket> = {}): Ticket => ({ id: 'tk_1', title: 'Fix', decisionId: 'd1',
+    mandate: { strength: 'explicit', policyVersion: '', basis: { via: 'listed' }, actor: { source: 'gitlab', id: 'alice' }, scope: '' },
+    channels: [], assignments: [], inputs: [], undelivered: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    origin: { triggerId: 'tr_1', triggerIds: [] }, ...fields })
+  const valuesOf = (variables: { key: string; value: string }[]) => Object.fromEntries(variables.map(variable => [variable.key, variable.value]))
+
+  it('keeps a single primary-repository ticket\'s variables exactly as before', () => {
+    const settings = settingsOf()
+    const sources = registryOf(settings)
+    const variables = ticketEnvironment({ deployment: testGitlabDeployment(), sources, settings,
+      ticket: ticketOf({ execution: { name: 'fix', directory: '/w/fix', assignment: '' } }) })
+    // The executor's four variables, then the Source's; no repository or group variables appear.
+    expect(variables.map(variable => variable.key)).toEqual([...EXECUTOR_VARIABLES.map(variable => variable.key),
+      ...gitlabKind.environment!.variables.map(variable => variable.key)])
+    expect(valuesOf(variables)).toMatchObject({ DSH_SUPERAGENT_DIR: '/w/fix', DSH_SUPERAGENT_NAME: 'fix', DSH_SUPERAGENT_TICKET: 'tk_1',
+      DSH_SUPERAGENT_BLOCKED_COMMANDS: '', DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '42' })
+    // The deployment-wide environment (no ticket) and a GitHub deployment stay unchanged too.
+    expect(environmentOf({ deployment: testGitlabDeployment(), sources, settings }).map(variable => variable.key))
+      .toEqual([...EXECUTOR_VARIABLES.filter(variable => !variable.ticket).map(variable => variable.key),
+        ...gitlabKind.environment!.variables.map(variable => variable.key)])
+    expect(declaredVariables(sources, settings)[0]!.variables.map(variable => variable.key)).toEqual(EXECUTOR_VARIABLES.map(variable => variable.key))
+  })
+
+  it('adds repository variables for a companion or group ticket, and group variables only for a group ticket', () => {
+    const deployment = testMultiRepoDeployment()
+    const settings = settingsOf([{ id: 'web', project: 'acme/web' }])
+    const sources = registryOf(settings)
+    // A single ticket of a companion repository (no group): repository variables only, and the Source names its project.
+    const single = ticketEnvironment({ deployment, sources, settings,
+      ticket: ticketOf({ execution: { name: 'fix-web', directory: '/w/fix-web', assignment: '', repoId: 'web', role: 'change' } }) })
+    expect(single.map(variable => variable.key)).toEqual(['DSH_SUPERAGENT_DIR', 'DSH_SUPERAGENT_NAME', 'DSH_SUPERAGENT_TICKET', 'DSH_SUPERAGENT_BLOCKED_COMMANDS',
+      'DSH_SUPERAGENT_REPO_ID', 'DSH_SUPERAGENT_REPO_ROLE', 'DSH_SUPERAGENT_REPO_PROJECT', ...gitlabKind.environment!.variables.map(variable => variable.key)])
+    expect(valuesOf(single)).toMatchObject({ DSH_SUPERAGENT_REPO_ID: 'web', DSH_SUPERAGENT_REPO_ROLE: 'change', DSH_SUPERAGENT_REPO_PROJECT: 'acme/web',
+      DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/web', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '43' })
+    // A group's primary ticket (main, change) gets the repository variables too, and the group's id, name and directory.
+    const group = { id: 'g1', name: 'fix-abc', directory: '/state/groups/fix-abc' }
+    const primary = ticketEnvironment({ deployment, sources, settings, group,
+      ticket: ticketOf({ groupId: 'g1', execution: { name: 'fix-abc', directory: '/w/fix-abc', assignment: '', repoId: 'main', role: 'change' } }) })
+    expect(primary.map(variable => variable.key).slice(4, 10)).toEqual(['DSH_SUPERAGENT_REPO_ID', 'DSH_SUPERAGENT_REPO_ROLE', 'DSH_SUPERAGENT_REPO_PROJECT',
+      'DSH_SUPERAGENT_GROUP_ID', 'DSH_SUPERAGENT_GROUP_NAME', 'DSH_SUPERAGENT_GROUP_DIR'])
+    expect(valuesOf(primary)).toMatchObject({ DSH_SUPERAGENT_REPO_ID: 'main', DSH_SUPERAGENT_REPO_ROLE: 'change', DSH_SUPERAGENT_REPO_PROJECT: 'acme/widgets',
+      DSH_SUPERAGENT_GROUP_ID: 'g1', DSH_SUPERAGENT_GROUP_NAME: 'fix-abc', DSH_SUPERAGENT_GROUP_DIR: '/state/groups/fix-abc',
+      DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '42' })
+    // A group's context ticket in the companion repository is read-only there and names its own project.
+    const context = ticketEnvironment({ deployment, sources, settings, group,
+      ticket: ticketOf({ groupId: 'g1', execution: { name: 'ctx-web', directory: '/w/ctx-web', assignment: '', repoId: 'web', role: 'context' } }) })
+    expect(valuesOf(context)).toMatchObject({ DSH_SUPERAGENT_REPO_ID: 'web', DSH_SUPERAGENT_REPO_ROLE: 'context', DSH_SUPERAGENT_REPO_PROJECT: 'acme/web',
+      DSH_SUPERAGENT_GROUP_NAME: 'fix-abc', DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/web', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '43' })
+  })
+
+  it('fills group name and directory only from the group passed for a group ticket, and gives a non-group ticket no group variables', () => {
+    const deployment = testMultiRepoDeployment()
+    const settings = settingsOf([{ id: 'web', project: 'acme/web' }])
+    const sources = registryOf(settings)
+    // Without the group record, the id is known and the name and directory stay empty rather than guessing.
+    const orphan = ticketEnvironment({ deployment, sources, settings,
+      ticket: ticketOf({ groupId: 'g1', execution: { name: 'x', directory: '/w/x', assignment: '' } }) })
+    expect(valuesOf(orphan)).toMatchObject({ DSH_SUPERAGENT_GROUP_ID: 'g1', DSH_SUPERAGENT_GROUP_NAME: '', DSH_SUPERAGENT_GROUP_DIR: '',
+      DSH_SUPERAGENT_REPO_ID: 'main', DSH_SUPERAGENT_REPO_PROJECT: 'acme/widgets' })
+    // A ticket outside any group ignores a group argument: no group or repository variables at all.
+    const stray = ticketEnvironment({ deployment, sources, settings, group: { id: 'g1', name: 'n', directory: '/d' },
+      ticket: ticketOf({ execution: { name: 'x', directory: '/w/x', assignment: '' } }) })
+    expect(stray.map(variable => variable.key)).not.toContain('DSH_SUPERAGENT_GROUP_ID')
+    expect(stray.map(variable => variable.key)).not.toContain('DSH_SUPERAGENT_REPO_ID')
+  })
+
+  it('passes the ticket\'s repository and group to the Source\'s values and lists new variables only with companion repositories', () => {
+    const settings = settingsOf([{ id: 'web', project: 'acme/web' }])
+    const sources = registryOf(settings)
+    // The declared variables include the multi-repository ones once a Source configures companion repositories.
+    expect(declaredVariables(sources, settings)[0]!.variables.map(variable => variable.key))
+      .toEqual([...EXECUTOR_VARIABLES, ...REPO_VARIABLES, ...GROUP_VARIABLES].map(variable => variable.key))
+    // Without companion repositories the declared list is the old one, even for a GitLab deployment.
+    const single = settingsOf()
+    expect(declaredVariables(registryOf(single), single)[0]!.variables.map(variable => variable.key)).toEqual(EXECUTOR_VARIABLES.map(variable => variable.key))
+    // The environment outside a ticket names the primary repository's project, as before.
+    expect(valuesOf(environmentOf({ deployment: testMultiRepoDeployment(), sources, settings })))
+      .toMatchObject({ DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GITLAB_PROJECT_ID: '42' })
+    // A GitHub deployment's variables keep listing nothing new.
+    const githubSettings = SettingsSchema.parse({ sources: { github: { enabled: true, config: { repository: 'acme/widgets', cli: 'gh' } } } })
+    const githubSources = new SourceRegistry(() => githubSettings); githubSources.register(githubKind)
+    expect(declaredVariables(githubSources, githubSettings)[0]!.variables.map(variable => variable.key)).toEqual(EXECUTOR_VARIABLES.map(variable => variable.key))
   })
 })

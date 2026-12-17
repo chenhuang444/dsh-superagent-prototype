@@ -1,8 +1,8 @@
-/** GitLab source kind definition, project polling loop, and Cordis plugin entry. */
+/** GitLab source kind definition, project polling loop (primary and companion repositories), and Cordis plugin entry. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import { key, type Thread } from '../core/index.ts'
-import { GitlabAccountsSchema, gitlabOf, type Deployment } from '../deployment.ts'
+import { key, ticketRepoRole, type Thread } from '../core/index.ts'
+import { GitlabAccountsSchema, gitlabOf, primaryRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
 import { CliError, validItems, type Tally } from '../infra/commands.ts'
 import { KV } from '../kv.ts'
 import { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from './github-read.ts'
@@ -11,7 +11,7 @@ import { agentMr, mrsOf, observeMr, readMr, type Mr } from './gitlab-mr.ts'
 import { byAgent } from './gitlab-identity.ts'
 import { gitlabThreadContext, latestPipeline, pipelineChecks } from './gitlab-read.ts'
 import { branchCiTrigger, ciTrigger, DiscussionSchema, itemAddressed, ItemSchema, noteKind, NoteSchema, noteTrigger, itemTrigger,
-  SOURCE, threadId, type GitlabItem, type ItemRef } from './gitlab-trigger.ts'
+  parseCiThread, parseThreadId, SOURCE, threadId, type GitlabItem, type ItemRef } from './gitlab-trigger.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
 import type { Localized, SourceKind } from './kind.ts'
 import { cursorAt, pause, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
@@ -34,8 +34,17 @@ const USERNAME = '[A-Za-z0-9_.\\-]+'
 const BOT_PATTERN = '[A-Za-z0-9_.\\-*]*[A-Za-z0-9][A-Za-z0-9_.\\-*]*'
 /** GitLab's Maintainer role. */
 const MAINTAINER = 40
-/** An Issue's or MR's Thread id: `issue:<iid>` or `mr:<iid>`. */
-const THREAD_ID = /^(issue|mr):([1-9]\d*)$/
+/**
+ * A GitLab Issue or MR page link found in `text`: the project path it names, its kind and iid; undefined for anything else.
+ * A full URL (`https://host/group/project/-/…`) or a bare `group/project/-/…` path matches, also within surrounding text, so
+ * a pasted link with punctuation still resolves; `!12`, `#12` and `<repo>!12` are not page links.
+ */
+function pageOf(text: string): { project: string; isMr: boolean; iid: number } | undefined {
+  const url = /(?:https?:\/\/)?[A-Za-z0-9.-]+(?::\d+)?\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)\/-\/(issues|merge_requests)\/([1-9]\d*)/.exec(text)
+  if (url) return { project: url[1]!, isMr: url[2] === 'merge_requests', iid: Number(url[3]) }
+  const path = /(?:^|[\s(])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)\/-\/(issues|merge_requests)\/([1-9]\d*)/.exec(text)
+  return path ? { project: path[1]!, isMr: path[2] === 'merge_requests', iid: Number(path[3]) } : undefined
+}
 export const gitlabKind: SourceKind<GitlabConfig> = {
   kind: SOURCE,
   title: { zh: 'GitLab', en: 'GitLab' },
@@ -46,6 +55,15 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       hint: { zh: '你们自己的 GitLab 的地址，写作 https://主机[:端口]，不带路径和结尾的斜杠，例如 https://gitlab.example.com。保存时检查智能体账号能否推送到项目，然后重启 dsh-superagent。', en: 'The address of your own GitLab, written https://host[:port] without a path or trailing slash, for example https://gitlab.example.com. Saving checks that the agent account can push to the project, then restarts dsh-superagent.' } },
     { key: 'project', type: 'text', pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+', label: { zh: '监听的项目', en: 'Project' },
       hint: { zh: '写作 group/name，可以带子组（group/subgroup/name）。这个来源接收这个项目的 Issue、MR 和讨论；智能体账号至少要有 Developer 权限。', en: 'Written group/name, with subgroups if any (group/subgroup/name). This Source receives the project\'s Issues, merge requests and discussion; the agent account needs at least the Developer role.' } },
+    { key: 'repos', type: 'rows', label: { zh: '其他仓库（companion）', en: 'Companion repositories' },
+      hint: { zh: '可选。这个部署除了主项目外还处理的其他 GitLab 项目：每个仓库有稳定 id（小写字母、数字和 -，以字母开头，最多 32 个字符），不能是保留的 main、ci、issues、merge_requests、commits，最多 10 个，项目不能与主项目或其他仓库重复。说明用来让评估选仓库（例如“前端 web 应用”），关键词写在说明里即可；准备/清理命令留空时用执行设置里的全局命令。保存时逐个检查智能体账号对每个项目至少有 Developer 权限，然后重启 dsh-superagent。', en: 'Optional. Other GitLab projects this deployment works on besides the primary project: each repository has a stable id (lowercase letters, digits and -, starting with a letter, up to 32 characters), may not be one of the reserved main, ci, issues, merge_requests or commits, at most 10, and its project may not repeat the primary project or another repository. The description lets assessments choose repositories (for example "frontend web app"); put keywords in it. Empty prepare/cleanup commands fall back to the global ones in Execution settings. Saving checks that the agent account has at least the Developer role on each project, then restarts dsh-superagent.' },
+      columns: [
+        { key: 'id', type: 'text', label: { zh: '仓库 id', en: 'Repository id' }, pattern: '[a-z][a-z0-9-]{0,31}' },
+        { key: 'project', type: 'text', label: { zh: '项目', en: 'Project' }, pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+' },
+        { key: 'description', type: 'text', label: { zh: '说明', en: 'Description' }, optional: true },
+        { key: 'prepare', type: 'text', label: { zh: '准备命令', en: 'Prepare command' }, optional: true },
+        { key: 'cleanup', type: 'text', label: { zh: '清理命令', en: 'Cleanup command' }, optional: true },
+      ] },
     { key: 'cli', type: 'text', label: { zh: '智能体的 glab', en: 'Agent glab' },
       hint: { zh: '命令名或绝对路径，通常是用 GLAB_CONFIG_DIR 登录智能体账号的 glab 包装脚本。智能体以它登录的账号行事，执行器以 glab 调用它。保存时检查它登录的账号能否推送到项目，然后重启 dsh-superagent。', en: 'A command name or absolute path, usually a glab wrapper signed in to the agent account through GLAB_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as glab. Saving checks that this account can push to the project, then restarts dsh-superagent.' } },
     { key: 'identity', type: 'select', label: { zh: '账号身份', en: 'Identity' },
@@ -66,7 +84,7 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       hint: { zh: '打开后，Issue 和 MR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选。', en: 'Comments and diff comments on Issues and MRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates.' } },
     { key: 'observeCi', type: 'switch', label: { zh: '接收默认分支的流水线', en: 'Receive the default branch\'s pipeline' },
       hint: { zh: '打开后，默认分支流水线的失败和恢复会收到，由策略的接收表决定是否成为候选。', en: 'Failures of the default branch\'s pipeline, and its recovery, are received, and the Policy\'s admission table decides whether they become candidates.' } }],
-  // What the Source observes across the project it receives in full; elsewhere, only what addresses the agent.
+  // What the Source observes across the projects it receives in full; elsewhere, only what addresses the agent.
   scope: ({ meta }, config) => {
     const row = scopeOf(meta)
     return { listened: true, observed: row !== undefined && config[OBSERVED[row]], ...row ? { row } : {} }
@@ -74,16 +92,23 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
   health: ['gitlab'],
   channel: { send: sendGitlab, link: gitlabLink },
   threadContext: gitlabThreadContext,
-  threadProblem: id => THREAD_ID.test(id) || id.startsWith('ci:') ? undefined
-    : `A GitLab thread is gitlab:mr:<iid> for a merge request or gitlab:issue:<iid> for an Issue${/^\d+$/.test(id) ? `, such as gitlab:mr:${id}` : ''}`,
-  // `!12` names MR 12, `#12` Issue 12, and so does their page on any GitLab server.
-  find: query => {
+  // Thread ids: `mr:<iid>`/`issue:<iid>` (primary), `<repo>:mr:<iid>`/`<repo>:issue:<iid>` (companion), and `ci:<branch>` /
+  // `ci:<repo>:<branch>` for pipelines.
+  threadProblem: id => parseThreadId(id) || parseCiThread(id) ? undefined
+    : `A GitLab thread is gitlab:mr:<iid> for a merge request or gitlab:issue:<iid> for an Issue, optionally prefixed by a companion repository id (gitlab:<repo>:mr:<iid>), or gitlab:ci:<branch> / gitlab:ci:<repo>:<branch> for a pipeline${/^\d+$/.test(id) ? `, such as gitlab:mr:${id}` : ''}`,
+  // `!12` names MR 12 and `#12` Issue 12 of the primary repository (a companion reference like `web!12` is not resolved).
+  // An Issue or MR page link names its project: with the deployment's repository catalog it resolves only to the repository
+  // whose canonical project it names (so a companion URL is never misread as the primary repository's Thread), and without a
+  // catalog it falls back to the primary repository, as before.
+  find: (query, repos) => {
     const text = query.trim()
     const short = /^([!#])(\d+)$/.exec(text)
-    const page = /[^/\s]+\/[^\s]+?\/-\/(issues|merge_requests)\/(\d+)/.exec(text)
-    const isMr = short ? short[1] === '!' : page?.[1] === 'merge_requests'
-    const iid = Number(short?.[2] ?? page?.[2])
-    return { threads: iid ? [`${SOURCE}:${threadId(isMr, iid)}`] : [], terms: [] }
+    if (short) return { threads: [`${SOURCE}:${threadId(short[1] === '!', Number(short[2]))}`], terms: [] }
+    const page = pageOf(text)
+    if (!page) return { threads: [], terms: [] }
+    if (!repos) return { threads: [`${SOURCE}:${threadId(page.isMr, page.iid)}`], terms: [] }
+    const repo = repos.find(item => item.project.toLowerCase() === page.project.toLowerCase())
+    return { threads: repo ? [`${SOURCE}:${threadId(page.isMr, page.iid, repo.id)}`] : [], terms: [] }
   },
   policy: {
     schema: z.object({ allowed: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_.-]+$/) }).strict()).default([]),
@@ -110,8 +135,8 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
   environment: {
     variables: [
       { key: 'DSH_SUPERAGENT_GITLAB_URL', description: { zh: 'GitLab 的地址，https://主机[:端口]', en: 'The GitLab server\'s address, https://host[:port]' } },
-      { key: 'DSH_SUPERAGENT_GITLAB_PROJECT', description: { zh: '这个来源监听的项目，group/name。智能体在这里开的 MR，源分支最后一段是 DSH_SUPERAGENT_NAME 时（例如 agent/$DSH_SUPERAGENT_NAME）会关联到工单', en: 'The project this Source watches, as group/name. An MR the agent opens here from a branch whose last path segment is DSH_SUPERAGENT_NAME (for example agent/$DSH_SUPERAGENT_NAME) binds to the ticket' } },
-      { key: 'DSH_SUPERAGENT_GITLAB_PROJECT_ID', description: { zh: '项目的数字 id，glab api 的 projects/<id>/… 路径用它', en: 'The project\'s numeric id, which glab api paths projects/<id>/… take' } },
+      { key: 'DSH_SUPERAGENT_GITLAB_PROJECT', description: { zh: '这个工单所属仓库的项目，group/name（没有工单时是主仓库）。智能体在这里开的 MR，源分支最后一段是 DSH_SUPERAGENT_NAME 时（例如 agent/$DSH_SUPERAGENT_NAME）会关联到工单', en: 'The project of this ticket\'s repository, as group/name (the primary repository when there is no ticket). An MR the agent opens here from a branch whose last path segment is DSH_SUPERAGENT_NAME (for example agent/$DSH_SUPERAGENT_NAME) binds to the ticket' } },
+      { key: 'DSH_SUPERAGENT_GITLAB_PROJECT_ID', description: { zh: '这个工单所属仓库项目的数字 id，glab api 的 projects/<id>/… 路径用它', en: 'The numeric id of this ticket\'s repository project, which glab api paths projects/<id>/… take' } },
       { key: 'DSH_SUPERAGENT_GITLAB_ACCOUNT', description: { zh: '智能体的 GitLab 用户名；glab 以它登录，GitLab 操作都用 glab，不用其他账号或凭据', en: 'The agent\'s GitLab username. glab is signed in to it; use glab for every GitLab operation, and never another account or credential' } },
       { key: 'DSH_SUPERAGENT_GITLAB_IDENTITY', description: { zh: 'dedicated：glab 登录的是智能体自己的账号；personal：是一个人的账号，智能体写的内容由 dsh-superagent 标记和署名，没有标记的是那个人自己写的', en: 'dedicated: glab is signed in to the agent\'s own account; personal: to a person\'s own account, where dsh-superagent marks and signs what the agent writes and a note of the account without the mark is the person\'s own' } },
       { key: 'DSH_SUPERAGENT_GITLAB_TRIGGER', description: { zh: 'personal 时，人在行首写这个词加冒号来找智能体', en: 'With personal, people address the agent by this word and a colon at a line start' } },
@@ -120,12 +145,14 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       { key: 'DSH_SUPERAGENT_GITLAB_MR_IID', description: { zh: '接下工单的 MR 的编号（iid）；工单不是从 GitLab MR 来的时为空', en: 'iid of the merge request that started the ticket; empty when the ticket did not start on a GitLab MR' } },
       { key: 'DSH_SUPERAGENT_GITLAB_MR_HEAD', description: { zh: '接下工单的 MR 的 head 引用 refs/merge-requests/<iid>/head；不是 MR 时为空', en: 'Head ref refs/merge-requests/<iid>/head of the MR that started the ticket; empty when it was not an MR' } },
     ],
-    values: ({ deployment, trigger }) => {
+    values: ({ deployment, trigger, repo: repoInput, ticket }) => {
       const gitlab = deployment.gitlab
+      // A ticket's repository decides the project; without one, the primary repository is named.
+      const repo = gitlab ? repoOf(deployment, ticket?.repoId ?? repoInput?.id ?? 'main') : undefined
       const iid = trigger?.threads[0]?.source === SOURCE ? Number(trigger.meta.iid) || 0 : 0
       const isMr = iid > 0 && trigger?.meta.isMr === true
-      return { DSH_SUPERAGENT_GITLAB_URL: gitlab?.url ?? '', DSH_SUPERAGENT_GITLAB_PROJECT: gitlab ? deployment.repository : '',
-        DSH_SUPERAGENT_GITLAB_PROJECT_ID: gitlab ? String(gitlab.projectId) : '', DSH_SUPERAGENT_GITLAB_ACCOUNT: gitlab?.login ?? '',
+      return { DSH_SUPERAGENT_GITLAB_URL: gitlab?.url ?? '', DSH_SUPERAGENT_GITLAB_PROJECT: repo?.project ?? '',
+        DSH_SUPERAGENT_GITLAB_PROJECT_ID: repo?.projectId !== undefined ? String(repo.projectId) : '', DSH_SUPERAGENT_GITLAB_ACCOUNT: gitlab?.login ?? '',
         DSH_SUPERAGENT_GITLAB_IDENTITY: gitlab?.identity ?? '', DSH_SUPERAGENT_GITLAB_TRIGGER: gitlab?.identity === 'personal' ? gitlab.trigger : '',
         DSH_SUPERAGENT_GITLAB_COMMIT_EMAIL: gitlab?.email ?? '', DSH_SUPERAGENT_GITLAB_ISSUE_IID: iid && !isMr ? String(iid) : '',
         DSH_SUPERAGENT_GITLAB_MR_IID: isMr ? String(iid) : '', DSH_SUPERAGENT_GITLAB_MR_HEAD: isMr ? `refs/merge-requests/${iid}/head` : '' }
@@ -210,17 +237,32 @@ async function watch(ctx: SourceContext, signal: AbortSignal): Promise<void> {
     await pause((ctx.config<GitlabConfig>(SOURCE)?.pollSeconds ?? 60) * 1000, signal)
   }
 }
+/** Every repository of the deployment, the primary `main` first and then the companions in configured order. */
+const reposOf = (deployment: Deployment): RepoAccount[] => {
+  const repos = deployment.repos?.length ? deployment.repos : [primaryRepo(deployment)]
+  const main = repos.find(repo => repo.id === 'main') ?? primaryRepo(deployment)
+  return [main, ...repos.filter(repo => repo.id !== 'main')]
+}
 interface Round {
   started: string; signal?: AbortSignal | undefined
-  mrs: Map<number, Promise<Mr>>; read: Set<string>; failures: string[]; dropped: string[]; malformed: string[]; tally: Tally
+  /** MRs read this round, by Thread id (`mr:34`, `web:mr:7`), so each is read once. */
+  mrs: Map<string, Promise<Mr>>; read: Set<string>; failures: string[]; dropped: string[]; malformed: string[]; tally: Tally
 }
 const newRound = (signal?: AbortSignal): Round => ({ started: new Date().toISOString(), signal, mrs: new Map(), read: new Set(),
   failures: [], dropped: [], malformed: [], tally: { skipped: 0 } })
 const stopped = (ctx: SourceContext, round: Round): boolean => !!round.signal?.aborted || !ctx.config(SOURCE)
 /** True when GitLab answers 404 for one Issue or MR of a project it still lists: the item was deleted or moved. */
 const deleted = (error: unknown): boolean => error instanceof CliError && error.code === 404
-/** `#12` for Issue 12, `!34` for MR 34, from a Thread id. */
-const named = (thread: string): string => thread.replace(/^issue:/, '#').replace(/^mr:/, '!')
+/**
+ * `#12` for Issue 12 and `!34` for MR 34 of the primary repository, or `web#12` / `web!34` for a companion repository, from a
+ * Thread id; any other id is returned as it is.
+ */
+const named = (thread: string): string => {
+  const parsed = parseThreadId(thread)
+  if (!parsed) return thread
+  const mark = parsed.isMr ? '!' : '#'
+  return parsed.repoId === 'main' ? `${mark}${parsed.iid}` : `${parsed.repoId}${mark}${parsed.iid}`
+}
 /** Counts a failed read in the round: a deleted Issue or MR (404) is only named in the health detail. */
 function counted(round: Round, thread: string, error: unknown): void {
   if (deleted(error)) round.dropped.push(named(thread)); else round.failures.push(`${named(thread)}: ${String(error)}`)
@@ -230,70 +272,78 @@ function failed(ctx: SourceContext, round: Round, thread: string, error: unknown
   ctx.threads.patch(`${SOURCE}:${thread}`, { pollError: String(error) })
 }
 /**
- * One polling round: the project's Issues and MRs updated since each list's cursor with their new notes, then the MRs of open
- * tickets with their pipelines, then subscribed Threads, then the default branch's pipeline. Each step and each Issue, MR or
- * Thread fails on its own, so every step runs before the round fails; an Issue or MR GitLab answers 404 for is only recorded.
+ * One polling round: for each repository (the primary `main` first, then the companions), its Issues and MRs updated since
+ * each list's cursor with their new notes; then the MRs of open tickets with their pipelines, the subscribed Threads, and each
+ * repository's default branch pipeline. Each step and each Issue, MR or Thread fails on its own, so every step runs before the
+ * round fails; an Issue or MR GitLab answers 404 for is only recorded. With only the primary repository the call order and
+ * request paths are those of a single-project deployment.
  */
 export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promise<void> {
   const round = newRound(signal)
+  const repos = reposOf(ctx.deployment)
   let listed = 0
-  for (const stream of ['issues', 'merge_requests'] as const) {
-    if (stopped(ctx, round)) return
-    try { listed += await pollStream(ctx, round, stream) }
-    catch (error) { if (!stopped(ctx, round)) round.failures.push(`${stream}: ${String(error)}`) }
+  for (const repo of repos) {
+    for (const stream of ['issues', 'merge_requests'] as const) {
+      if (stopped(ctx, round)) return
+      try { listed += await pollStream(ctx, round, stream, repo) }
+      catch (error) { if (!stopped(ctx, round)) round.failures.push(`${repos.length > 1 ? `${repo.id} ` : ''}${stream}: ${String(error)}`) }
+    }
   }
   await pollTicketMrs(ctx, signal, round)
   await pollThreads(ctx, signal, round)
-  await pollProjectCi(ctx, round)
+  for (const repo of repos) await pollProjectCi(ctx, round, repo)
   if (stopped(ctx, round)) return
   if (round.failures.length) throw new Error(`${round.failures.length} GitLab reads failed: ${round.failures.slice(0, 3).join('; ')}`)
   const dropped = (round.dropped.length ? `; gone from GitLab: ${[...new Set(round.dropped)].join(', ')}` : '')
     + (round.malformed.length ? `; subscribed threads that name no Issue or MR: ${round.malformed.join(', ')}` : '')
     + (round.tally.skipped ? `; ${round.tally.skipped} unreadable items skipped` : '')
-  ctx.report('gitlab', { state: 'ready', detail: `${listed} updated Issues and merge requests${dropped}`, at: round.started })
+  const where = repos.length > 1 ? ` in ${repos.length} repositories` : ''
+  ctx.report('gitlab', { state: 'ready', detail: `${listed} updated Issues and merge requests${where}${dropped}`, at: round.started })
 }
 /** The later of two timestamps. */
 const later = (a: string, b: string): string => Date.parse(a) >= Date.parse(b) ? a : b
 /**
- * Reads one list (`issues` or `merge_requests`) of the items updated since its cursor, oldest first, and each item's new notes;
- * the first round starts the cursor, so nothing older is read. The cursor moves to five seconds before the round started once
- * every item was read, or stays before the first item whose read failed so the next round reads it again. Items beyond the
- * polling horizon are not read.
+ * Reads one list (`issues` or `merge_requests`) of one repository's items updated since its cursor, oldest first, and each
+ * item's new notes; the first round starts the cursor, so nothing older is read. The cursor moves to five seconds before the
+ * round started once every item was read, or stays before the first item whose read failed so the next round reads it again.
+ * Items beyond the polling horizon are not read.
  * @returns how many items the list named.
  */
-async function pollStream(ctx: SourceContext, round: Round, stream: 'issues' | 'merge_requests'): Promise<number> {
+async function pollStream(ctx: SourceContext, round: Round, stream: 'issues' | 'merge_requests', repo: RepoAccount): Promise<number> {
   const config = ctx.config<GitlabConfig>(SOURCE)
   if (!config) return 0
   const isMr = stream === 'merge_requests'
-  const cursor = KV.gitlab.stream(stream)
+  const cursor = repo.id === 'main' ? KV.gitlab.stream(stream) : KV.gitlab.repoStream(repo.id, stream)
   const stored = ctx.state.get(cursor)?.since
   if (!stored) { ctx.state.set(cursor, { since: cursorAt(round.started) }); return 0 }
   const since = new Date(Math.max(Date.parse(stored), Date.parse(round.started) - POLL_HORIZON_MS)).toISOString()
   const path = `${stream}?updated_after=${encodeURIComponent(since)}&order_by=updated_at&sort=asc&per_page=100`
-  const items = await ctx.commands.withSignal(round.signal).gitlabPages(ItemSchema, path, round.tally)
+  const commands = ctx.commands.withSignal(round.signal).withRepo(repo.id)
+  const items = await commands.gitlabPages(ItemSchema, path, round.tally)
   const gitlab = gitlabOf(ctx.deployment)
   let held: string | undefined
   for (const item of items) {
     // Stopping mid-list aborts before moving the cursor, so the unread items are read again.
     if (stopped(ctx, round)) throw new Error('The GitLab Source stopped during the poll')
-    const thread = threadId(isMr, item.iid)
+    const thread = threadId(isMr, item.iid, repo.id)
+    const threadKey = `${SOURCE}:${thread}`
     try {
-      const ref: ItemRef = { iid: item.iid, isMr, url: item.web_url }
-      const read = isMr ? await mr(ctx, round, item.iid) : undefined
+      const ref: ItemRef = { iid: item.iid, isMr, url: item.web_url, repo: { id: repo.id, project: repo.project } }
+      const read = isMr ? await mr(ctx, round, repo.id, item.iid) : undefined
       if (read) ref.mrAuthor = read.author.username
       // An MR on a ticket's branch is the agent's even before the host marked its description (see `agentMr`).
       const fromAgent = byAgent(item.author.username, read?.description ?? item.description, gitlab)
-        || (!!read && gitlab.identity === 'personal' && agentMr(read, ctx.deployment, ctx.tickets.open()))
+        || (!!read && gitlab.identity === 'personal' && agentMr(read, ctx.deployment, ctx.tickets.open(), repo.id))
       const opened = Date.parse(item.created_at) >= Date.parse(since) && !fromAgent
       if (opened && (itemAddressed(item, gitlab) || config[isMr ? 'observeMergeRequests' : 'observeIssues'])) {
-        const trigger = itemTrigger(item, isMr, gitlab)
+        const trigger = itemTrigger(item, isMr, gitlab, repo)
         if (!trigger.meta.ownerOnly) await ctx.receive(trigger)
       }
-      nameThread(ctx, item, isMr)
-      const subscribed = !!ctx.threads.get(`${SOURCE}:${thread}`)?.subscriptions.length
+      nameThread(ctx, item, isMr, repo)
+      const subscribed = !!ctx.threads.get(threadKey)?.subscriptions.length
       await intakeNotes(ctx, round, ref, later(ctx.state.get(KV.gitlab.cursor(thread)) ?? since, since), subscribed || config.observeComments)
       ctx.state.set(KV.gitlab.cursor(thread), cursorAt(round.started))
-      ctx.threads.patch(`${SOURCE}:${thread}`, { pollError: undefined })
+      ctx.threads.patch(threadKey, { pollError: undefined })
       round.read.add(thread)
     } catch (error) {
       if (stopped(ctx, round)) throw error
@@ -305,12 +355,13 @@ async function pollStream(ctx: SourceContext, round: Round, stream: 'issues' | '
   ctx.state.set(cursor, { since: held ? later(held, since) : cursorAt(round.started) })
   return items.length
 }
-/** Reads and observes an MR at most once per polling round. */
-function mr(ctx: SourceContext, round: Round, iid: number): Promise<Mr> {
-  let read = round.mrs.get(iid)
+/** Reads and observes an MR of repository `repoId` at most once per polling round. */
+function mr(ctx: SourceContext, round: Round, repoId: string, iid: number): Promise<Mr> {
+  const thread = threadId(true, iid, repoId)
+  let read = round.mrs.get(thread)
   if (!read) {
-    read = readMr(ctx, iid, round.signal).then(async item => { await observeMr(ctx, item); return item })
-    round.mrs.set(iid, read)
+    read = readMr(ctx, repoId, iid, round.signal).then(async item => { await observeMr(ctx, item, repoId); return item })
+    round.mrs.set(thread, read)
   }
   return read
 }
@@ -320,11 +371,14 @@ function mr(ctx: SourceContext, round: Round, iid: number): Promise<Mr> {
  * under `personal` neither does a note that only asks the person, outside a discussion the agent took part in.
  */
 async function intakeNotes(ctx: SourceContext, round: Round, ref: ItemRef, since: string, all: boolean): Promise<void> {
+  const repoId = ref.repo?.id ?? 'main'
+  const commands = ctx.commands.withSignal(round.signal).withRepo(repoId)
   const item = `${ref.isMr ? 'merge_requests' : 'issues'}/${ref.iid}`
-  const discussions = await ctx.commands.withSignal(round.signal).gitlabPages(DiscussionSchema, `${item}/discussions?per_page=100`, round.tally)
+  const discussions = await commands.gitlabPages(DiscussionSchema, `${item}/discussions?per_page=100`, round.tally)
   const gitlab = gitlabOf(ctx.deployment)
+  const thread = threadId(true, ref.iid, repoId)
   const mine = gitlab.identity === 'personal'
-    ? ref.isMr && ctx.tickets.open().some(ticket => ticket.follows?.some(item => item.own && item.thread === `${SOURCE}:${threadId(true, ref.iid)}`))
+    ? ref.isMr && ctx.tickets.open().some(ticket => ticket.follows?.some(item => item.own && item.thread === `${SOURCE}:${thread}`))
     : !!ref.mrAuthor && byAgent(ref.mrAuthor, '', gitlab)
   for (const discussion of discussions) {
     const notes = validItems(NoteSchema, discussion.notes, round.tally)
@@ -339,49 +393,57 @@ async function intakeNotes(ctx: SourceContext, round: Round, ref: ItemRef, since
     }
   }
 }
-function nameThread(ctx: SourceContext, item: Pick<GitlabItem, 'iid' | 'title' | 'web_url'>, isMr: boolean): void {
-  const key = `${SOURCE}:${threadId(isMr, item.iid)}`
-  const name = named(threadId(isMr, item.iid))
-  ctx.threads.patch(key, { iid: item.iid, isMr, title: item.title, url: item.web_url })
+function nameThread(ctx: SourceContext, item: Pick<GitlabItem, 'iid' | 'title' | 'web_url'>, isMr: boolean, repo: RepoAccount): void {
+  const thread = threadId(isMr, item.iid, repo.id)
+  const key = `${SOURCE}:${thread}`
+  const name = named(thread)
+  ctx.threads.patch(key, { iid: item.iid, isMr, title: item.title, url: item.web_url, ...repo.id !== 'main' ? { repoId: repo.id } : {} })
   ctx.threads.describe(key, { label: `${name} ${item.title}`, url: item.web_url, facts: { iid: { value: name } } })
 }
-/** Reads the MRs of open tickets once each, and the pipeline of each one still open. */
+/** Reads the MRs of open change tickets once each, across repositories, and the pipeline of each one still open. */
 export async function pollTicketMrs(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
-  const iids = [...new Set(ctx.tickets.open().flatMap(ticket => mrsOf(ticket, true)))]
-  for (const iid of iids) {
+  // Context tickets bind no review, so only change tickets' followed MRs are polled.
+  const refs = [...new Map(ctx.tickets.open().filter(ticket => ticketRepoRole(ticket) === 'change')
+    .flatMap(ticket => mrsOf(ticket, true)).map(ref => [`${ref.repoId}:${ref.iid}`, ref])).values()]
+  for (const { repoId, iid } of refs) {
     if (stopped(ctx, round)) return
     try {
-      const item = await mr(ctx, round, iid)
-      if (item.state !== 'merged' && item.state !== 'closed') await pollPipeline(ctx, round, item)
-    } catch (error) { if (!stopped(ctx, round)) failed(ctx, round, threadId(true, iid), error) }
+      const item = await mr(ctx, round, repoId, iid)
+      if (item.state !== 'merged' && item.state !== 'closed') await pollPipeline(ctx, round, item, repoId)
+    } catch (error) { if (!stopped(ctx, round)) failed(ctx, round, threadId(true, iid, repoId), error) }
   }
 }
 /** Reads an MR's head pipeline; only changes after the first look become Triggers. */
-async function pollPipeline(ctx: SourceContext, round: Round, item: Mr): Promise<void> {
+async function pollPipeline(ctx: SourceContext, round: Round, item: Mr, repoId: string): Promise<void> {
   const head = item.head_pipeline?.sha ?? item.sha ?? ''
-  const commands = ctx.commands.withSignal(round.signal)
+  const commands = ctx.commands.withSignal(round.signal).withRepo(repoId)
   const snapshot: CiSnapshot = item.head_pipeline ? await pipelineChecks(commands, item.head_pipeline.id, head, round.tally)
     : { head, checks: [], statuses: [] }
   const fingerprint = key(JSON.stringify(snapshot))
-  const previous = ctx.state.get(KV.gitlab.ci(item.iid))
+  const stateKey = repoId === 'main' ? KV.gitlab.ci(item.iid) : KV.gitlab.repoCi(repoId, item.iid)
+  const previous = ctx.state.get(stateKey)
   if (previous?.fingerprint === fingerprint) return
   const revision = previous ? previous.revision + 1 : 0
-  const summary = ciSummary(snapshot, `MR !${item.iid}`, `gitlab/merge_requests/${item.iid}/pipelines`)
-  if (previous) await ctx.receive(ciTrigger(item, revision, summary))
-  ctx.state.set(KV.gitlab.ci(item.iid), { fingerprint, revision })
-  ctx.threads.describe(`${SOURCE}:${threadId(true, item.iid)}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
+  const where = repoId === 'main' ? `MR !${item.iid}` : `MR ${repoId}!${item.iid}`
+  const resource = repoId === 'main' ? `gitlab/merge_requests/${item.iid}/pipelines` : `gitlab/${repoId}/merge_requests/${item.iid}/pipelines`
+  const summary = ciSummary(snapshot, where, resource)
+  if (previous) await ctx.receive(ciTrigger(item, revision, summary, repoOf(ctx.deployment, repoId)))
+  ctx.state.set(stateKey, { fingerprint, revision })
+  ctx.threads.describe(`${SOURCE}:${threadId(true, item.iid, repoId)}`, { facts: { ci: ciFact(ciCounts(snapshot)) } })
 }
 /**
- * Reads the newest pipeline of the default branch while `observeCi` is on; a Trigger tells when its failed jobs change after the
- * first look, and once it passes again. Switching it off forgets the failures and keeps the revision, so later ids stay unique.
+ * Reads the newest pipeline of the default branch of `repo` while `observeCi` is on; a Trigger tells when its failed jobs
+ * change after the first look, and once it passes again. Switching it off forgets the failures and keeps the revision, so
+ * later ids stay unique. Each repository keeps its own branch pipeline state.
  */
-async function pollProjectCi(ctx: SourceContext, round: Round): Promise<void> {
+async function pollProjectCi(ctx: SourceContext, round: Round, repo: RepoAccount): Promise<void> {
   const config = ctx.config<GitlabConfig>(SOURCE)
   if (!config || stopped(ctx, round)) return
-  const previous = ctx.state.get(KV.gitlab.branchCi)
-  if (!config.observeCi) { ctx.state.set(KV.gitlab.branchCi, previous && { revision: previous.revision }); return }
+  const stateKey = repo.id === 'main' ? KV.gitlab.branchCi : KV.gitlab.repoBranchCi(repo.id)
+  const previous = ctx.state.get(stateKey)
+  if (!config.observeCi) { ctx.state.set(stateKey, previous && { revision: previous.revision }); return }
   try {
-    const commands = ctx.commands.withSignal(round.signal)
+    const commands = ctx.commands.withSignal(round.signal).withRepo(repo.id)
     const { default_branch: branch } = await commands.gitlab(z.looseObject({ default_branch: z.string() }), '')
     const pipeline = await latestPipeline(commands, { ref: branch })
     if (!pipeline) return
@@ -394,19 +456,22 @@ async function pollProjectCi(ctx: SourceContext, round: Round): Promise<void> {
     // Keep the earlier failures while jobs still run, so recovery is told only once every job passed.
     const now = failures.length || !counts.running ? failures : known ?? []
     let revision = previous?.revision ?? 0
+    const where = repo.id === 'main' ? branch : `${repo.id}:${branch}`
+    const thread = repo.id === 'main' ? `ci:${branch}` : `ci:${repo.id}:${branch}`
     if (known && JSON.stringify(now) !== JSON.stringify(known)) {
       revision += 1
       const { url } = gitlabOf(ctx.deployment)
-      const summary = ciSummary(snapshot, branch, `gitlab/commits/${sha}/pipelines`)
-      await ctx.receive(branchCiTrigger(branch, revision, summary, `${url}/${ctx.deployment.repository}/-/pipelines/${pipeline.id}`))
-      ctx.threads.describe(`${SOURCE}:ci:${branch}`, { label: `CI on ${branch}`, facts: { ci: ciFact(counts) } })
+      const resource = repo.id === 'main' ? `gitlab/commits/${sha}/pipelines` : `gitlab/${repo.id}/commits/${sha}/pipelines`
+      const summary = ciSummary(snapshot, where, resource)
+      await ctx.receive(branchCiTrigger(branch, revision, summary, `${url}/${repo.project}/-/pipelines/${pipeline.id}`, repo))
+      ctx.threads.describe(`${SOURCE}:${thread}`, { label: `CI on ${where}`, facts: { ci: ciFact(counts) } })
     }
-    ctx.state.set(KV.gitlab.branchCi, { branch, failures: now, revision })
-  } catch (error) { if (!stopped(ctx, round)) round.failures.push(`default branch pipeline: ${String(error)}`) }
+    ctx.state.set(stateKey, { branch, failures: now, revision })
+  } catch (error) { if (!stopped(ctx, round)) round.failures.push(`${repo.id === 'main' ? '' : `${repo.id} `}default branch pipeline: ${String(error)}`) }
 }
 /** Thrown for a subscribed Thread whose id names no Issue or MR; it can never be read, so it fails only its own Thread. */
 class MalformedThread extends Error {}
-/** Polls subscribed Issue and MR Threads the round has not read yet, each taking every note since its cursor. */
+/** Polls subscribed Issue and MR Threads of every repository the round has not read yet, each taking every note since its cursor. */
 export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
   await pollEach(ctx, SOURCE, () => stopped(ctx, round), async thread => {
     try { await pollThread(ctx, round, thread) }
@@ -419,16 +484,20 @@ export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, roun
 }
 async function pollThread(ctx: SourceContext, round: Round, thread: Thread): Promise<void> {
   // The default branch's pipeline Thread has no Issue or MR to read; its pipeline arrives as Triggers.
-  if (thread.ref.id.startsWith('ci:')) return
-  const match = THREAD_ID.exec(thread.ref.id)
-  if (!match) throw new MalformedThread(gitlabKind.threadProblem!(thread.ref.id))
-  const isMr = match[1] === 'mr'
-  const iid = Number(match[2])
+  if (thread.ref.id.startsWith('ci:')) {
+    if (parseCiThread(thread.ref.id)) return
+    throw new MalformedThread(gitlabKind.threadProblem!(thread.ref.id))
+  }
+  const parsed = parseThreadId(thread.ref.id)
+  if (!parsed) throw new MalformedThread(gitlabKind.threadProblem!(thread.ref.id))
+  const { repoId, isMr, iid } = parsed
+  const repo = repoOf(ctx.deployment, repoId)
   round.read.add(thread.ref.id)
-  const item = isMr ? await mr(ctx, round, iid) : await ctx.commands.withSignal(round.signal).gitlab(ItemSchema, `issues/${iid}`)
-  nameThread(ctx, item, isMr)
+  const commands = ctx.commands.withSignal(round.signal).withRepo(repoId)
+  const item = isMr ? await mr(ctx, round, repoId, iid) : await commands.gitlab(ItemSchema, `issues/${iid}`)
+  nameThread(ctx, item, isMr, repo)
   const checkpoint = KV.gitlab.cursor(thread.ref.id)
-  const ref: ItemRef = { iid, isMr, url: item.web_url, ...isMr ? { mrAuthor: item.author.username } : {} }
+  const ref: ItemRef = { iid, isMr, url: item.web_url, repo: { id: repo.id, project: repo.project }, ...isMr ? { mrAuthor: item.author.username } : {} }
   await intakeNotes(ctx, round, ref, ctx.state.get(checkpoint) ?? thread.createdAt, true)
   ctx.state.set(checkpoint, cursorAt(round.started))
 }

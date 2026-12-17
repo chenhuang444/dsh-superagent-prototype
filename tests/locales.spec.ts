@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest'
 import type { EffectKind } from '../src/app/effects.ts'
-import { en, zh, type DshSuperagentKey } from '../src/client/locales.ts'
+import { en, GLOSSARY, GLOSSARY_VALUES, zh, type DshSuperagentKey } from '../src/client/locales.ts'
 import { reasonLabel, type T } from '../src/client/text.ts'
 import { REASONS, USER_ERRORS } from '../src/core/index.ts'
+import { SETUP_PROBLEMS } from '../src/setup.ts'
 
 const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort()
 
@@ -35,6 +36,20 @@ it('names every health entry of dsh-superagent itself, which the overview shows 
 it('words every refusal the host words by code, in both languages', () => {
   expect(Object.keys(USER_ERRORS).filter(code => !zh[`userError.${code}` as DshSuperagentKey]
     || !en[`userError.${code}` as DshSuperagentKey])).toEqual([])
+})
+
+it('words every setup problem the host words by code, in both languages', () => {
+  expect(Object.keys(SETUP_PROBLEMS).filter(code => !zh[`setup.${code}` as DshSuperagentKey]
+    || !en[`setup.${code}` as DshSuperagentKey])).toEqual([])
+})
+
+it('words every glossary term, its meaning and its value labels in both languages', () => {
+  const terms = Object.values(GLOSSARY).flat()
+  expect(terms.filter(key => !zh[`term.${key}` as DshSuperagentKey] || !en[`term.${key}` as DshSuperagentKey]
+    || !zh[`meaning.${key}` as DshSuperagentKey] || !en[`meaning.${key}` as DshSuperagentKey])).toEqual([])
+  const values = Object.values(GLOSSARY_VALUES).flat()
+  expect(values.filter(key => !zh[key] || !en[key])).toEqual([])
+  expect(Object.keys(GLOSSARY_VALUES).filter(group => !zh[`term.${group}` as DshSuperagentKey])).toEqual([])
 })
 
 it('has words for every reason code the core records', () => {

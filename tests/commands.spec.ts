@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { CliError, Commands, commandError } from '../src/infra/commands.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
@@ -8,7 +8,8 @@ import { githubChannel } from '../src/sources/github-trigger.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { key, type OutboundMessage } from '../src/core/index.ts'
-import { testDeployment, testGitlab, testGitlabDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+afterEach(() => vi.restoreAllMocks())
 const sources = new SourceRegistry(() => SettingsSchema.parse({}))
 sources.register(feishuKind); sources.register(githubKind)
 const send = (commands: Commands, message: OutboundMessage) => sources.send(message, commands)
@@ -201,6 +202,38 @@ describe('GitLab calls', () => {
   it('refuse GitLab calls on a GitHub deployment and GitHub calls on a GitLab one', async () => {
     await expect(new Commands(() => deployment, {}, new AbortController().signal).gitlab(z.unknown(), 'issues')).rejects.toThrow('not GitLab')
     await expect(commands().api(z.unknown(), 'issues')).rejects.toThrow('not GitHub')
+  })
+  it('scopes calls and path checks to the repository withRepo names, keeping main the default', async () => {
+    const multi = testMultiRepoDeployment({ gitlab: testGitlab({ cli: '/path/agent-glab' }) })
+    const value = new Commands(() => multi, {}, new AbortController().signal)
+    const run = vi.spyOn(Commands.prototype, 'run').mockResolvedValue('{"iid":7}')
+    expect(value.repo).toMatchObject({ id: 'main', project: 'acme/widgets', projectId: 42 })
+    await value.gitlab(z.unknown(), 'issues/12')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-glab', api('projects/42/issues/12'))
+    const web = value.withRepo('web')
+    expect(web.repo).toMatchObject({ id: 'web', project: 'acme/web', projectId: 43 })
+    await web.gitlab(z.unknown(), 'merge_requests/7')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-glab', api('projects/43/merge_requests/7'))
+    // A signal keeps the repository, and so does binding another repository.
+    await web.withSignal(new AbortController().signal).gitlabPages(z.unknown(), 'issues')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-glab', ['api', '--hostname', 'gitlab.example.com', 'projects/43/issues', '--paginate', '--output', 'ndjson'])
+    await web.withRepo('main').gitlab(z.unknown(), 'issues/1')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-glab', api('projects/42/issues/1'))
+    // A path that leaves the project is refused before any call, for a companion repository too.
+    await expect(web.gitlab(z.unknown(), '../other/issues')).rejects.toThrow('restricted to the configured project')
+    await expect(web.gitlabPages(z.unknown(), '/projects/7')).rejects.toThrow('restricted to the configured project')
+    expect(run).toHaveBeenCalledTimes(4)
+    // Unknown repository ids are refused naming the catalog.
+    expect(() => value.withRepo('nope')).toThrow('Unknown repository "nope"; this deployment\'s repositories are main, web')
+    expect(() => web.withRepo('')).toThrow('Unknown repository ""')
+  })
+  it('scopes GitHub calls to the deployment\'s single repository and refuses unknown repositories', async () => {
+    const value = new Commands(() => deployment, {}, new AbortController().signal)
+    const run = vi.spyOn(Commands.prototype, 'run').mockResolvedValue('{}')
+    expect(value.withRepo('main').repository).toBe(REPOSITORY)
+    await value.withRepo('main').api(z.unknown(), 'issues/1')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-gh', ['api', `repos/${REPOSITORY}/issues/1`])
+    expect(() => value.withRepo('web')).toThrow('Unknown repository "web"; this deployment\'s repositories are main')
   })
   it('read the HTTP status of a glab failure', () => {
     expect(commandError({ stderr: 'glab: 404 Not Found (HTTP 404)\n', code: 1 })).toMatchObject({ code: 404, exitCode: 1 })

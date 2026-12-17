@@ -7,9 +7,11 @@ import { SettingsSchema } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind } from '../src/sources/github.ts'
+import { gitlabKind } from '../src/sources/gitlab.ts'
+import { testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { snapshot, threadSummary, ticketSummary, triggerView } from '../src/app/views/records.ts'
 import { basisFacts, ticketDetail } from '../src/app/views/tickets.ts'
-import { threadDetail } from '../src/app/views/threads.ts'
+import { search, threadDetail } from '../src/app/views/threads.ts'
 import { droppedReplies, sourcesStatus } from '../src/app/views/sources.ts'
 import { overview } from '../src/app/views/overview.ts'
 import { markdown, plain } from '../src/app/views/text.ts'
@@ -318,4 +320,36 @@ it('reads each ticket a page\'s follow-ups reached once, and nothing for a messa
   const records = { tickets: { get: vi.fn() }, threads: { get: vi.fn() }, triggers: store.triggers }
   expect(followupOwners(store.triggers.get('f3')!, records)).toEqual([])
   expect([records.tickets.get, records.threads.get].map(read => read.mock.calls.length)).toEqual([0, 0])
+})
+
+it('resolves a companion GitLab URL to its own repository only when search has the repository catalog, and keeps !12 on the primary one', () => {
+  const sources = new SourceRegistry(() => store.settings())
+  sources.register(feishuKind); sources.register(githubKind); sources.register(gitlabKind)
+  const host = { store, sources, links: (channel: ChannelRef) => (channel.source === 'feishu' ? feishuLink : githubLink)(channel.address, {}) }
+  const empty = { entries: () => new Map<string, string>().entries() }
+  /** Save a ticket following `thread`, whose thread subscribes it. */
+  const following = (id: string, title: string, thread: string) => {
+    store.tickets.save({ id, title, decisionId: 'd', channels: [], undelivered: [], createdAt: at, updatedAt: at,
+      mandate: { strength: 'explicit', policyVersion: 'v', basis: { via: 'listed' }, actor: { source: 'gitlab', id: 'alice' }, scope: '' },
+      origin: { triggerId: 'e0', triggerIds: ['e0'] }, assignments: [], inputs: [], follows: [{ thread, own: true }] })
+    store.threads.save({ key: thread, ref: { source: 'gitlab', id: thread.slice('gitlab:'.length) }, createdAt: at, subscriptions: [id],
+      correlated: [], pending: [], meta: {} })
+  }
+  following('web-ticket', '改 web 登录页', 'gitlab:web:mr:12')
+  following('main-ticket', '改主仓库接口', 'gitlab:mr:12')
+  const catalog = testMultiRepoDeployment().repos
+  // With the catalog, a companion URL names the companion repository's MR Thread, reaching only the web ticket.
+  expect(sources.find('https://gitlab.example.com/acme/web/-/merge_requests/12', catalog).threads).toEqual(['gitlab:web:mr:12'])
+  expect(search({ ...host, repos: catalog }, 'https://gitlab.example.com/acme/web/-/merge_requests/12', empty).tickets.map(ticket => ticket.id)).toEqual(['web-ticket'])
+  expect(search({ ...host, repos: catalog }, 'https://gitlab.example.com/acme/widgets/-/merge_requests/12', empty).tickets.map(ticket => ticket.id))
+    .toEqual(['main-ticket'])
+  // An unknown project's URL resolves to no Thread, so it never falls back to the primary repository's MR of the same iid.
+  expect(sources.find('https://gitlab.example.com/acme/other/-/merge_requests/12', catalog).threads).toEqual([])
+  expect(search({ ...host, repos: catalog }, 'https://gitlab.example.com/acme/other/-/merge_requests/12', empty))
+    .toMatchObject({ tickets: [], threads: [] })
+  // `!12` still names the primary repository's MR.
+  expect(sources.find('!12', catalog).threads).toEqual(['gitlab:mr:12'])
+  expect(search({ ...host, repos: catalog }, '!12', empty).tickets.map(ticket => ticket.id)).toEqual(['main-ticket'])
+  // Without the catalog, search keeps its old primary-repository fallback (the reason views are now given the catalog).
+  expect(search(host, 'https://gitlab.example.com/acme/web/-/merge_requests/12', empty).tickets.map(ticket => ticket.id)).toEqual(['main-ticket'])
 })

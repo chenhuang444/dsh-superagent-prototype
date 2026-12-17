@@ -1,9 +1,10 @@
 /** Ticket list, ticket detail, mandate basis formatting, and executor load views. */
 import { liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
   type TicketStage } from '../../core/index.ts'
+import { ticketCard } from '../cards.ts'
 import { workerSessionId } from '../../executor/dsh.ts'
 import type { Store } from '../store.ts'
-import { channelLink, decisionView, newestFirst, page, snapshot, threadSummary, ticketLine, type Snapshot,
+import { channelLink, decisionView, groupOf, newestFirst, page, snapshot, threadSummary, ticketLine, type Snapshot,
   type ViewHost } from './records.ts'
 import { markdown, preview } from './text.ts'
 
@@ -60,6 +61,8 @@ export function ticketDetail(host: ViewHost, id: string) {
   const view = snapshot(host)
   const { stage } = ticketStage(ticket)
   const decision = store.decisions.get(ticket.decisionId)
+  const group = groupOf(store, ticket)
+  const primaryTicketId = group?.repos[0]?.ticketId
   const input = (value: Ticket['inputs'][number]) => {
     const trigger = value.kind === 'trigger' ? store.triggers.get(value.triggerId) : undefined
     const handback = trigger && store.triggers.disposition(trigger.id)?.handbacks?.find(item => item.ticketId === id)
@@ -72,6 +75,14 @@ export function ticketDetail(host: ViewHost, id: string) {
   // Pass `human = false` for bot-originated mandates so the Source kind still labels the actor as a bot if removed from the policy list.
   const human = ticket.mandate.basis.via !== 'bot'
   return { ...ticketLine(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
+    // A group ticket's detail lists every member, in declaration order, with its role, state and primary flag for navigation.
+    ...group ? { group: { id: group.id, name: group.name, primary: primaryTicketId === ticket.id,
+      ...primaryTicketId ? { primaryTicketId } : {},
+      repos: group.repos.map(entry => {
+        const member = store.tickets.get(entry.ticketId)
+        return { ticketId: entry.ticketId, repoId: entry.repoId, role: entry.role, title: member?.title ?? entry.ticketId,
+          state: member ? ticketCard(member).state : 'unknown', primary: entry.ticketId === primaryTicketId }
+      }) } } : {},
     basis: basisFacts(ticket.mandate.basis, view.rule), paused: store.settings().paused,
     channels: ticket.channels.map(channel => channelLink(view, channel)),
     decision: decision ? decisionView(view, decision) : undefined,

@@ -15,6 +15,8 @@ A blocked/failed label alone is not a reason to message; if the agent can remedy
 A necessary incomplete handoff must say why human attention is needed and what action is required, not just that work is unfinished.
 Preserve brief request acknowledgements and direct answers to human questions; do not append unsolicited progress.
 For an IM-origin ticket, send the ready outcome and actual MR link in the original thread without waiting for merge.
+For a requirement group, the result is for the whole group: each worker reports only its repository's part, and the host sends one complete result after every ticket ended, with one merged notice per channel for merged or closed merge requests. Never tell the person the group is done from one repository; the main Session sends the group's result only after the group ended.
+A context ticket only reads its repository; it may reply in its discussions with gitlab_reply, and writes nothing else there.
 Before sending, identify what the human can now review, use, decide or unblock; if nothing, send nothing.
 Ready example: [!123](<actual link>) is ready for review.
 Pending checks with no human action: send nothing.
@@ -24,7 +26,7 @@ Respond to each new human request, not each new ticket.
 Quote an earlier proposal briefly only when the trigger merely confirms it and the acknowledgement does not already state it.
 Never use a generic “I'll do it” or “I'll handle this small tweak”.
 Do not include an implementation plan or work report.
-Use Markdown where supported: linked MR numbers (!<iid>) and Issue numbers (#<iid>), inline code and short lists when useful.
+Use Markdown where supported: linked MR numbers (!<iid>, or <repo>!<iid> such as web!12 for a companion repository) and Issue numbers (#<iid>), inline code and short lists when useful.
 Avoid decorative formatting and unsupported HTML.
 IM is a delivery notification, not a work report.
 Select information instead of compressing each part of the worker report.

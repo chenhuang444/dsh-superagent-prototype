@@ -2,8 +2,8 @@ import { expect, it } from 'vitest'
 import { masterPrompt, workerPrompt } from '../src/app/context.ts'
 import { composePrompt, defaultPrompts } from '../src/app/prompts.ts'
 import { bundledSkills, promptFile } from '../src/app/skill-files.ts'
-import { TICKET_STATES, decisionCard, decisionDetails, ticketCard, ticketDetails, triggerCard, threadCard } from '../src/app/cards.ts'
-import { key, said, type Decision, type Thread, type Ticket, type Trigger } from '../src/core/index.ts'
+import { TICKET_STATES, decisionCard, decisionDetails, groupCard, ticketCard, ticketDetails, triggerCard, threadCard } from '../src/app/cards.ts'
+import { key, said, type Decision, type Group, type Thread, type Ticket, type Trigger } from '../src/core/index.ts'
 
 /**
  * Built-in prompt and skill contract: target file (`skill <name>` for a bundled skill, `*` for both composed prompts),
@@ -204,4 +204,49 @@ it('names a ticket\'s review by its Source: a GitHub PR as pr_number, a GitLab M
   expect(reviewOf(follows(['gitlab:mr:34'], ['gitlab:mr:35', true]))).toEqual({ mr_number: 34 })
   expect(reviewOf(follows(['gitlab:mr:34', true], ['gitlab:mr:35', true]))).toEqual({ mr_number: 35 })
   for (const thread of ['gitlab:issue:12', 'gitlab:ci:main', 'gitlab:34', 'gitlab:mr:x', 'feishu:oc_1:om_1', 'gerrit:7']) expect(reviewOf(follows([thread]))).toEqual({})
+})
+
+it('adds repository and group fields only to tickets outside main or in a group, and builds a group card', () => {
+  const group: Group = { id: 'group-9', name: 'fix-login-abcdef012345', directory: '/state/groups/fix-login-abcdef012345',
+    repos: [{ ticketId: 'ticket-web', repoId: 'web', role: 'change' }, { ticketId: 'ticket-main', repoId: 'main', role: 'context' }],
+    origin: { triggerId: 'request-1', triggerIds: ['request-1'] }, createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z' }
+  const web: Ticket = { ...ticket, id: 'ticket-web', groupId: group.id, title: 'Fix web login',
+    execution: { name: 'fix-login-abcdef012345', directory: '/work/fix-login-abcdef012345', assignment: '', repoId: 'web', role: 'change' } }
+  const main: Ticket = { ...ticket, id: 'ticket-main', groupId: group.id, title: 'Read the API',
+    execution: { name: 'fix-login-ticket-main', directory: '/work/fix-login-ticket-main', assignment: '', repoId: 'main', role: 'context' },
+    ended: { at: '2026-09-09T01:00:00Z', by: 'executor', outcome: 'dropped', reason: 'nothing to change' } }
+  // A single main ticket and a legacy record without repository ids keep their old cards, with no repository, group or primary field.
+  for (const plain of [ticket, { ...ticket, execution: { ...ticket.execution!, repoId: 'main', role: 'change' as const } }]) {
+    const card = ticketCard(plain)
+    for (const field of ['repo_id', 'repo_role', 'group_id', 'primary']) expect(card).not.toHaveProperty(field)
+  }
+  // A companion-only ticket names its repository and role, and no group.
+  const alone = ticketCard({ ...web, groupId: undefined })
+  expect(alone).toMatchObject({ repo_id: 'web', repo_role: 'change' })
+  expect(alone).not.toHaveProperty('group_id')
+  expect(alone).not.toHaveProperty('primary')
+  // A group ticket names its repository, role and group; `primary` stays on the group card, never on a ticket card.
+  expect(ticketCard(web)).toMatchObject({ repo_id: 'web', repo_role: 'change', group_id: group.id })
+  expect(ticketCard(main)).toMatchObject({ repo_id: 'main', repo_role: 'context', group_id: group.id })
+  expect(ticketCard(main)).not.toHaveProperty('primary')
+  // A ticket's details and a decision that created a group carry the same fields.
+  expect(ticketDetails(web, [], [])).toMatchObject({ ticket_id: 'ticket-web', repo_id: 'web', repo_role: 'change', group_id: group.id })
+  const created: Decision = { id: 'd1', evalId: 'e1', threadKey: 'github:42', triggerIds: ['request-1'], policyVersion: 'v1', at: 'a', kind: 'accept',
+    reason: [said('r')], strength: 'explicit', ticketId: 'ticket-web', ticketIds: ['ticket-web', 'ticket-main'], groupId: group.id, audit: { matches: [] } }
+  expect(decisionCard(created)).toEqual({ decision_id: 'd1', kind: 'accept', reason: 'r', strength: 'explicit', thread: 'github:42',
+    trigger_ids: ['request-1'], ticket_id: 'ticket-web', ticket_ids: ['ticket-web', 'ticket-main'], group_id: group.id, at: 'a', read: 'decision/d1' })
+  // Before ending, a group card shows no end; after, its outcome and each ticket's ending, with the first ticket primary.
+  const open = groupCard(group, [{ ...web, ended: undefined }, { ...main, ended: undefined }])
+  expect(open).toEqual({ group_id: group.id, name: group.name, directory: group.directory, repositories: [
+    { repo_id: 'web', role: 'change', ticket_id: 'ticket-web', title: 'Fix web login', state: 'person/review', primary: true, read: 'ticket/ticket-web' },
+    { repo_id: 'main', role: 'context', ticket_id: 'ticket-main', title: 'Read the API', state: 'person/review', primary: false, read: 'ticket/ticket-main' }] })
+  expect(open).not.toHaveProperty('ended')
+  expect(open).not.toHaveProperty('outcome')
+  const endedGroup: Group = { ...group, ended: { at: '2026-09-09T02:00:00Z', outcome: 'mixed' } }
+  const ended = groupCard(endedGroup, [{ ...web, ended: { at: '2026-09-09T01:30:00Z', by: 'executor', outcome: 'completed' } }, main])
+  expect(ended).toMatchObject({ group_id: group.id, name: group.name, outcome: 'mixed', ended: { at: '2026-09-09T02:00:00Z', outcome: 'mixed' } })
+  expect(ended.repositories[0]).toMatchObject({ state: 'completed', ended: { at: '2026-09-09T01:30:00Z', by: 'executor', outcome: 'completed' },
+    primary: true, read: 'ticket/ticket-web' })
+  expect(ended.repositories[1]).toMatchObject({ state: 'dropped', primary: false, read: 'ticket/ticket-main',
+    ended: { at: '2026-09-09T01:00:00Z', by: 'executor', outcome: 'dropped', reason: 'nothing to change' } })
 })

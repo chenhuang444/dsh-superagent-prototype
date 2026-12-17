@@ -64,9 +64,20 @@ export class Replies extends EnginePart {
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined
     if (request.triggerId && !trigger) throw new UserError('unknownTrigger')
-    const ticket = request.ticketId ? this.require(request.ticketId)
-      : trigger ? this.repo.tickets.list().find(item => this.reaches(item, trigger)) : undefined
-    if (request.purpose === 'result') {
+    const reached = request.ticketId || !trigger ? [] : this.repo.tickets.list().filter(item => this.reaches(item, trigger))
+    const requested = request.ticketId ? this.require(request.ticketId)
+      : reached.find(item => !trigger || this.reaches(item, trigger, false)) ?? reached[0]
+    const group = requested ? this.groupOf(requested) : undefined
+    const primary = group ? this.repo.tickets.get(group.repos[0]!.ticketId) : undefined
+    // A multi-repository group delivers one result, for the whole group, only after every ticket ended; the primary
+    // ticket's source conversation receives it and its id deduplicates the message across the group's tickets.
+    const grouped = request.purpose === 'result' && !!group && !!primary
+    let ticket = requested
+    if (grouped) {
+      if (!group.ended) throw new UserError('groupNotReady')
+      ticket = primary
+    }
+    if (request.purpose === 'result' && !grouped) {
       const outcome = ticket && ticketOutcome(ticket)
       const reported = !!ticket && liveTicket(ticket) && latestAssignment(ticket)?.report?.state === 'ready'
       const ready = outcome === 'merged' || outcome === 'completed' || outcome === 'dropped' || reported
@@ -76,7 +87,9 @@ export class Replies extends EnginePart {
     // Attention replies must match the ticket's currently open question text.
     if (request.purpose === 'attention' && (!attention || attention.question !== request.question)) throw new UserError('notAttention')
     if (request.purpose === 'answer' && !trigger?.human) throw new UserError('notQuestion')
-    const id = attention ? key('attention-reply', attention.id) : key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
+    const id = attention ? key('attention-reply', attention.id)
+      : grouped ? key('reply', 'group', group.id, request.text)
+      : key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
     const existing = this.options.outbox.status(id)
     const ready = !ticket || !trigger || ticket.answers?.includes(trigger.id)
     if (request.purpose === 'answer' && !ready && !existing) throw new UserError('noAnswer')
