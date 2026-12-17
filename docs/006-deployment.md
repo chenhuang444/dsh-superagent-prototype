@@ -353,7 +353,7 @@ A deployment works on one code host. With `forge: gitlab` on the `dsh-superagent
    ```
 
    With companion repositories, keep one clone for each and see [Preparing several repositories](#preparing-several-repositories).
-6. **Companion repositories.** Optional. Under **Companion repositories** on the GitLab card, list the other projects on the same GitLab instance; each has a stable id, its project, what it holds, and optional prepare and cleanup commands. Saving checks every repository and restarts dsh-superagent, as for the primary project.
+6. **Companion repositories.** Optional. Under **Companion repositories** on the GitLab card, add the other projects on the same GitLab instance as labeled cards; each has a stable id, its project, what it holds, and optional prepare and cleanup commands. Saving checks every repository and restarts dsh-superagent, as for the primary project.
 
 A person asks for work by writing `@<agent username>` (in personal mode, a line that starts with `agent:`) in a new Issue, a merge request description or a note, including a note on a diff. A note is answered in its own discussion: a reply to a standard comment makes GitLab turn that comment into a thread, which someone resolves once it is settled, as with diff notes. The agent acknowledges a request with an 👀 reaction on the note, or on the new Issue or merge request, instead of a note. A merge request the agent opens from its project, on a branch whose last path segment is the Ticket's short name, binds to the Ticket, as does the merge request that started it; its notes, approvals, requests for changes and pipeline changes then reach the worker. The Ticket ends when the merge request merges or closes.
 
@@ -361,7 +361,7 @@ Auto-merge uses `glab mr merge <iid> --auto-merge --sha <sha>` of the account th
 
 ### Companion repositories
 
-The primary project is still `project`. Companion repositories are other projects on the same GitLab instance, under the same agent account, with these columns on the GitLab card:
+The primary project is still `project`. Companion repositories are other projects on the same GitLab instance, under the same agent account, edited as labeled cards on the GitLab card: each card shows a field name and a short hint under every field, gives long text and commands a full-width multi-line box, and keeps a saved repository id read-only. The fields are:
 
 | Column | Meaning |
 | --- | --- |

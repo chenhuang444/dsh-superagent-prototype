@@ -13,7 +13,7 @@ GitLab Source 的设置 SHALL 接受 companion 仓库列表 `repos`，每项为 
 - `description` 可选，最多 500 字，用于评估与主 Session 选择仓库（关键词写在 description 中，不单独设 keywords 字段）。
 - `prepare`、`cleanup` 可选；空字符串或省略时回退全局命令（见「仓库级准备与清理命令」）。
 - 修改 `repos` 属于 setup 字段：保存成功后重启 dsh-superagent，与修改 `project` 相同。
-- GitLab Source 设置卡 SHALL 提供 companion 仓库列表的编辑入口，含 `id`、`project`、`description`、`prepare`、`cleanup` 各列与中英文标签、说明；未配置的 GitHub 部署不出现该字段。
+- GitLab Source 设置卡 SHALL 提供 companion 仓库列表的编辑入口：每个 companion 以一张带标题的卡片编辑，`id`、`project`、`description`、`prepare`、`cleanup` 各有可见的中英文标签与简短说明；说明与命令使用占满卡片宽度的多行输入以显示长内容，已保存的 `id` 只读；未配置的 GitHub 部署不出现该字段。
 
 #### Scenario: 保存合法的 companion 列表
 

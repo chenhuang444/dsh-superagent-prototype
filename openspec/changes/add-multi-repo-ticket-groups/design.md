@@ -130,6 +130,7 @@ GitlabRepoConfig = { id: string; project: string; description?: string; prepare?
   - `id`：`^[a-z][a-z0-9-]{0,31}$`，最多 10 个；保留 id 为 `main`、`ci`、`issues`、`merge_requests`、`commits`（后三者与 `main` 是只读资源路径首段，避免 `gitlab/<repoId>/…` 与 `gitlab/issues/…` 歧义），不可重复；`project` 同主项目的 `group/name` 规则；不可与主项目或彼此重复（按大小写不敏感的规范化路径比较）。
   - `description`（≤500 字）：给评估/主 Session 选仓库用（例如“前端 web 应用”“protobuf 协议库”）；`keywords` 不单独设，写在 description 里即可。
   - `prepare`/`cleanup` 可选；空/省略回退全局。
+  - 面板以卡片式 `rows` 编辑（`layout: 'cards'`）：每个字段有可见标签与简短提示，`description`/`prepare`/`cleanup` 为多行、占满卡片宽度，已保存的 `id` 只读；`addLabel`/`rowLabel` 用“添加仓库/仓库 N”措辞；`select` 字段可用 `wide: true` 让长选项换行。
   - 变更 `repos` 属于 setup 字段：保存后重启 dsh-superagent（与 `project` 相同）。
 - `resolveGitlab` 解析主项目后再逐个探测 companion：
   - 校验 id（保留/重复：`gitlabRepoReservedId`/`gitlabRepoDuplicateId`）与项目重复（`gitlabRepoDuplicateProject`，含规范化后与主项目相同）；每个 `glab api --hostname <host> projects/<encoded>` 读取规范化 `path_with_namespace`、数字 id、`default_branch`、角色（≥ Developer），否则 `gitlabRepoUnreadable`/`gitlabRepoUnreported`/`gitlabRepoReadOnly`。

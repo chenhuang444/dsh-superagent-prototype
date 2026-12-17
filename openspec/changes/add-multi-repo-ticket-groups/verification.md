@@ -78,3 +78,14 @@
 - `tests/github-baseline.spec.ts` 快照已存在且通过（改动后快照未改）。
 
 改动前未单独运行 `pnpm build`；最终 `pnpm build` 通过（ESM 17 files 约 1.01 MB，另 CJS client 1 file 约 421 kB）。最终 `pnpm check`（typecheck + test + build）在集成后运行通过。
+
+
+## 6. 后续 UI 改进（用户反馈 2026-12-17）
+
+用户反馈 Companion repositories 原五行表格在 800px 面板下输入框过窄、内容看不全、字段无可见标签（截图）。已改进并验证：
+
+- 通用表单能力：`FieldSpec` 的 `rows` 支持 `layout: 'cards'`、列级 `hint`/`multiline`/`maxLength`、`addLabel`/`rowLabel`；`select` 支持 `wide: true`（`src/sources/kind.ts`、`src/client/settings-kit.tsx`、`src/client/client.css`）。
+- Companion repositories 卡片（`src/sources/gitlab.ts`）：每仓库一张卡片，标题“仓库 N / Repository N”与可见“删除 / Delete”按钮；“仓库 id、项目、说明、准备命令、清理命令”均有可见标签与简短提示；说明、prepare、cleanup 为占满宽度的多行输入（`maxLength` 500/4000）；已保存 id 只读并在提示说明不可修改；字段级总说明在卡片上方可见而非只藏在 InfoTip。
+- Identity：选项文案缩短为“智能体自己的账号（dedicated）/我本人的账号（personal）”，`wide` 使控件占满宽度、长选项可换行，不再重叠。
+- 测试：`tests/panel-source.spec.tsx` 更新为卡片结构断言（5 个标签、3 个“可选”、5 条提示、只读 id、`TEXTAREA`、wide 字段、添加第二仓库并保存长 prepare 命令）；`tests/styles.spec.ts`（类使用/规则格式）、`tests/locales.spec.ts` 通过；全量面板测试与 `pnpm typecheck` 通过。
+- 边界：未在带登录态的实时 Web GUI 中截图复核（本会话无法取得运行实例的 launch token）；布局与交互由 jsdom 结构断言 + CSS 规则检查覆盖，并把 jsdom 导出的真实 Source 卡片 DOM 配上实际 `client.css` 在 800px 浏览器窗口中做了中/英文离线预览复核（卡片、标签、提示、多行命令、只读 id、Identity 换行均正常；预览文件与临时服务已清理）。文档同步更新 `docs/005-panel.md`、`docs/006-deployment.md`、`docs/008-cookbook.md`、`CHANGELOG.md`、`design.md` D6、`repo-catalog/spec.md`。

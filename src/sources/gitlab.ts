@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { key, ticketRepoRole, type Thread } from '../core/index.ts'
 import { GitlabAccountsSchema, gitlabOf, primaryRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
 import { CliError, validItems, type Tally } from '../infra/commands.ts'
+import { LIMITS } from '../limits.ts'
 import { KV } from '../kv.ts'
 import { ciCounts, ciFact, ciFailures, ciSummary, type CiSnapshot } from './github-read.ts'
 import { gitlabLink, sendGitlab } from './gitlab-channel.ts'
@@ -55,20 +56,27 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       hint: { zh: '你们自己的 GitLab 的地址，写作 https://主机[:端口]，不带路径和结尾的斜杠，例如 https://gitlab.example.com。保存时检查智能体账号能否推送到项目，然后重启 dsh-superagent。', en: 'The address of your own GitLab, written https://host[:port] without a path or trailing slash, for example https://gitlab.example.com. Saving checks that the agent account can push to the project, then restarts dsh-superagent.' } },
     { key: 'project', type: 'text', pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+', label: { zh: '监听的项目', en: 'Project' },
       hint: { zh: '写作 group/name，可以带子组（group/subgroup/name）。这个来源接收这个项目的 Issue、MR 和讨论；智能体账号至少要有 Developer 权限。', en: 'Written group/name, with subgroups if any (group/subgroup/name). This Source receives the project\'s Issues, merge requests and discussion; the agent account needs at least the Developer role.' } },
-    { key: 'repos', type: 'rows', label: { zh: '其他仓库（companion）', en: 'Companion repositories' },
-      hint: { zh: '可选。这个部署除了主项目外还处理的其他 GitLab 项目：每个仓库有稳定 id（小写字母、数字和 -，以字母开头，最多 32 个字符），不能是保留的 main、ci、issues、merge_requests、commits，最多 10 个，项目不能与主项目或其他仓库重复。说明用来让评估选仓库（例如“前端 web 应用”），关键词写在说明里即可；准备/清理命令留空时用执行设置里的全局命令。保存时逐个检查智能体账号对每个项目至少有 Developer 权限，然后重启 dsh-superagent。', en: 'Optional. Other GitLab projects this deployment works on besides the primary project: each repository has a stable id (lowercase letters, digits and -, starting with a letter, up to 32 characters), may not be one of the reserved main, ci, issues, merge_requests or commits, at most 10, and its project may not repeat the primary project or another repository. The description lets assessments choose repositories (for example "frontend web app"); put keywords in it. Empty prepare/cleanup commands fall back to the global ones in Execution settings. Saving checks that the agent account has at least the Developer role on each project, then restarts dsh-superagent.' },
+    { key: 'repos', type: 'rows', layout: 'cards', addLabel: { zh: '添加仓库', en: 'Add repository' },
+      rowLabel: { zh: '仓库 {index}', en: 'Repository {index}' },
+      label: { zh: '其他仓库（companion）', en: 'Companion repositories' },
+      hint: { zh: '可选。主项目之外、同一 GitLab 实例上还要一起开发的仓库；最多 10 个。每个仓库会得到自己的工单、执行目录、worker 和 MR。保存时逐个检查智能体账号至少有 Developer 权限，然后重启 dsh-superagent。', en: 'Optional. Other projects on the same GitLab instance that this deployment works on too; at most 10. Each repository gets its own Ticket, directory, worker and merge request. Saving checks that the agent account has at least the Developer role on each, then restarts dsh-superagent.' },
       columns: [
-        { key: 'id', type: 'text', label: { zh: '仓库 id', en: 'Repository id' }, pattern: '[a-z][a-z0-9-]{0,31}' },
-        { key: 'project', type: 'text', label: { zh: '项目', en: 'Project' }, pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+' },
-        { key: 'description', type: 'text', label: { zh: '说明', en: 'Description' }, optional: true },
-        { key: 'prepare', type: 'text', label: { zh: '准备命令', en: 'Prepare command' }, optional: true },
-        { key: 'cleanup', type: 'text', label: { zh: '清理命令', en: 'Cleanup command' }, optional: true },
+        { key: 'id', type: 'text', label: { zh: '仓库 id', en: 'Repository id' }, pattern: '[a-z][a-z0-9-]{0,31}',
+          hint: { zh: '小写字母、数字和 -，以字母开头，最多 32 个字符；保留值 main、ci、issues、merge_requests、commits 不可用；保存后不可修改。', en: 'Lowercase letters, digits and -, starting with a letter, up to 32 characters; main, ci, issues, merge_requests and commits are reserved; read-only once saved.' } },
+        { key: 'project', type: 'text', label: { zh: '项目', en: 'Project' }, pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+',
+          hint: { zh: 'GitLab 项目路径 group/name，可带子组；不能与主项目或其他仓库重复。', en: 'The GitLab project path group/name, subgroups included; it may not repeat the primary project or another repository.' } },
+        { key: 'description', type: 'text', label: { zh: '说明', en: 'Description' }, optional: true, multiline: true, maxLength: LIMITS.repoDescription,
+          hint: { zh: '可选。帮助评估判断请求涉及哪些仓库，写清用途和关键词，例如“前端 web 应用”“protobuf 协议库”。', en: 'Optional. Helps assessments choose the repositories a request involves; put the purpose and keywords here, such as "frontend web app" or "protobuf definitions".' } },
+        { key: 'prepare', type: 'text', label: { zh: '准备命令', en: 'Prepare command' }, optional: true, multiline: true, maxLength: LIMITS.prepareCommand,
+          hint: { zh: '可选。该仓库工单目录的准备命令，留空则使用 Execution 里的全局 prepare；可用 $DSH_SUPERAGENT_REPO_ID 等变量按仓库分支。', en: 'Optional. The prepare command for this repository\'s Ticket directories; leave empty to use the global prepare in Execution. Repository variables such as $DSH_SUPERAGENT_REPO_ID are available.' } },
+        { key: 'cleanup', type: 'text', label: { zh: '清理命令', en: 'Cleanup command' }, optional: true, multiline: true, maxLength: LIMITS.prepareCommand,
+          hint: { zh: '可选。该仓库工单目录的清理命令，留空则使用 Execution 里的全局 cleanup。', en: 'Optional. The cleanup command for this repository\'s Ticket directories; leave empty to use the global cleanup in Execution.' } },
       ] },
     { key: 'cli', type: 'text', label: { zh: '智能体的 glab', en: 'Agent glab' },
       hint: { zh: '命令名或绝对路径，通常是用 GLAB_CONFIG_DIR 登录智能体账号的 glab 包装脚本。智能体以它登录的账号行事，执行器以 glab 调用它。保存时检查它登录的账号能否推送到项目，然后重启 dsh-superagent。', en: 'A command name or absolute path, usually a glab wrapper signed in to the agent account through GLAB_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as glab. Saving checks that this account can push to the project, then restarts dsh-superagent.' } },
-    { key: 'identity', type: 'select', label: { zh: '账号身份', en: 'Identity' },
-      options: [{ value: 'dedicated', label: { zh: 'dedicated：智能体自己的账号（专门建的用户，或项目访问令牌）', en: 'dedicated: the agent\'s own account (a user made for it, or a project access token)' } },
-        { value: 'personal', label: { zh: 'personal：我本人的账号（个人访问令牌）', en: 'personal: my own account (personal access tokens)' } }],
+    { key: 'identity', type: 'select', wide: true, label: { zh: '账号身份', en: 'Identity' },
+      options: [{ value: 'dedicated', label: { zh: '智能体自己的账号（dedicated）', en: 'Agent\'s own account (dedicated)' } },
+        { value: 'personal', label: { zh: '我本人的账号（personal）', en: 'My own account (personal)' } }],
       hint: { zh: 'dedicated：专门建的用户，或项目、组访问令牌自带的机器人用户，@ 它就是找智能体；不要用你本人的令牌，否则你自己的请求会被当成智能体写的而丢掉。personal：智能体用你的个人访问令牌行事，它写的内容带隐藏标记和署名；找智能体要在行首写触发词加冒号，@ 你是找你本人。还要设置执行器的 glab，见 docs/006-deployment.md。保存后重启 dsh-superagent。', en: 'dedicated: a user made for it, or the bot user of a project or group access token, and mentioning it addresses the agent; never your own token, or your own requests would count as the agent\'s and be dropped. personal: the agent acts with your personal access tokens and marks and signs what it writes; people address it with the trigger word and a colon at a line start, and mentioning you reaches you. Also set Worker glab; see docs/006-deployment.md. Saving restarts dsh-superagent.' } },
     { key: 'workerCli', type: 'text', label: { zh: '执行器的 glab', en: 'Worker glab' },
       hint: { zh: '只在身份为 personal 时需要：登录同一个账号、令牌只有 read_api 和 write_repository 的 glab 包装脚本。执行器用它读 GitLab 和推送分支，写评论、开 MR 都经 dsh-superagent。', en: 'Needed only with personal identity: a glab wrapper signed in to the same account with a token that has only read_api and write_repository. The Executor reads GitLab and pushes branches with it; notes and MRs are written through dsh-superagent.' } },

@@ -93,34 +93,65 @@ it('renders each Source\'s settings from its kind\'s fields and saves one Source
   expect(server.revisions['source:github']).toBe(6)
 })
 
-it('renders the GitLab Source\'s companion repositories as a five-column rows field and saves them', async () => {
+it('edits the GitLab Source\'s companion repositories as labeled cards and saves them', async () => {
   useGitlabSource({ repos: [{ id: 'web', project: 'acme/web', description: '前端 web 应用' }] })
   at({ page: 'settings', query: { group: 'source' } })
   await mount()
   const card = () => document.getElementById('dt-source-gitlab')!
   expect(card().textContent).toContain('其他仓库（companion）')
-  const rows = () => [...card().querySelectorAll('.dt-rows-item')]
-  const inputs = (row: Element) => [...row.querySelectorAll('input')].map(input => [input.getAttribute('aria-label'), input.value])
-  expect(card().querySelector('.dt-rows')?.getAttribute('style')).toContain('--dt-columns: 5')
-  expect(rows()).toHaveLength(1)
-  expect(rows()[0]!.querySelector('.dt-row-label')?.textContent).toBe('web')
-  expect(inputs(rows()[0]!)).toEqual([['项目', 'acme/web'], ['说明', '前端 web 应用'], ['准备命令', ''], ['清理命令', '']])
-  await click([...card().querySelectorAll('button')].find(button => button.textContent === '添加')!)
-  expect(rows()).toHaveLength(2)
-  expect(inputs(rows()[1]!)).toEqual([['仓库 id', ''], ['项目', ''], ['说明', ''], ['准备命令', ''], ['清理命令', '']])
-  const added = () => rows()[1]!.querySelectorAll<HTMLInputElement>('input')
-  await type(added()[0]!, 'proto')
-  await type(added()[1]!, 'acme/proto')
-  await type(added()[2]!, '协议定义')
+  // The field's overview stays visible above the cards instead of sitting behind an info icon.
+  expect(card().textContent).toContain('每个仓库会得到自己的工单、执行目录、worker 和 MR')
+  const cards = () => [...card().querySelectorAll('.dt-repo-card')]
+  /** The control of the labeled field in one repository card. */
+  const control = (row: Element, label: string) => {
+    const target = [...row.querySelectorAll('label')].find(item => item.textContent === label) as HTMLLabelElement | undefined
+    if (!target?.htmlFor) throw new Error(`No field ${label}`)
+    return document.getElementById(target.htmlFor) as HTMLInputElement | HTMLTextAreaElement
+  }
+  expect(cards()).toHaveLength(1)
+  const first = cards()[0]!
+  expect(first.querySelector('.dt-repo-title')?.textContent).toBe('仓库 1')
+  // Every field has a visible label; the optional marker sits beside the label, and each field explains itself.
+  expect([...first.querySelectorAll('.dt-repo-label')].map(label => label.textContent))
+    .toEqual(['仓库 id', '项目', '说明', '准备命令', '清理命令'])
+  expect([...first.querySelectorAll('.dt-repo-optional')].map(item => item.textContent)).toEqual(['可选', '可选', '可选'])
+  expect([...first.querySelectorAll('.dt-repo-hint')].map(item => item.textContent)).toEqual([
+    expect.stringContaining('保存后不可修改'), expect.stringContaining('不能与主项目或其他仓库重复'),
+    expect.stringContaining('帮助评估判断请求涉及哪些仓库'), expect.stringContaining('留空则使用 Execution 里的全局 prepare'),
+    expect.stringContaining('留空则使用 Execution 里的全局 cleanup')])
+  // The saved repository id is read-only; the other fields show their full values, with commands as wrapping textareas.
+  expect(control(first, '仓库 id')).toHaveProperty('readOnly', true)
+  expect(control(first, '仓库 id').value).toBe('web')
+  expect(control(first, '项目').value).toBe('acme/web')
+  expect(control(first, '说明')).toHaveProperty('tagName', 'TEXTAREA')
+  expect(control(first, '说明').value).toBe('前端 web 应用')
+  expect(control(first, '准备命令')).toHaveProperty('tagName', 'TEXTAREA')
+  expect(control(first, '清理命令')).toHaveProperty('tagName', 'TEXTAREA')
+  // Description and both commands use the full card width; id and project share a row.
+  expect([...first.querySelectorAll('.dt-repo-field-wide .dt-repo-label')].map(label => label.textContent))
+    .toEqual(['说明', '准备命令', '清理命令'])
+  // Adding a repository opens a blank card with an editable id; a long prepare command is kept whole in its textarea.
+  await click([...card().querySelectorAll('button')].find(button => button.textContent === '添加仓库')!)
+  expect(cards()).toHaveLength(2)
+  const added = cards()[1]!
+  expect(added.querySelector('.dt-repo-title')?.textContent).toBe('仓库 2')
+  expect(control(added, '仓库 id')).toHaveProperty('readOnly', false)
+  const prepare = 'git -C /srv/proto worktree add "$DSH_SUPERAGENT_DIR" -b "agent/$DSH_SUPERAGENT_NAME"'
+  await type(control(added, '仓库 id') as HTMLInputElement, 'proto')
+  await type(control(added, '项目') as HTMLInputElement, 'acme/proto')
+  await type(control(added, '说明') as HTMLTextAreaElement, '协议定义')
+  await type(control(added, '准备命令') as HTMLTextAreaElement, prepare)
+  expect(control(added, '准备命令').value).toBe(prepare)
   await act(async () => { card().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
   const saved = server.requests.find(request => request.path === 'settings/source:gitlab')
   expect(saved?.method).toBe('PUT')
   expect((saved?.body as { value: { enabled: boolean; config: { repos: unknown[] } } }).value.config.repos).toEqual([
     { id: 'web', project: 'acme/web', description: '前端 web 应用' },
-    { id: 'proto', project: 'acme/proto', description: '协议定义', prepare: '', cleanup: '' },
+    { id: 'proto', project: 'acme/proto', description: '协议定义', prepare, cleanup: '' },
   ])
   expect(server.settings.sources.gitlab!.config).toMatchObject({ repos: [{ id: 'web' }, { id: 'proto', project: 'acme/proto' }] })
 })
+
 
 it('shows the account each CLI signs in as, and keeps a saved CLI on screen while dsh-superagent restarts', async () => {
   await mount()

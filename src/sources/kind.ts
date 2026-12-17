@@ -10,16 +10,32 @@ export interface Localized { zh: string; en: string }
 /** `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section. */
 interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true }
 /**
+ * One column of a `rows` field: a text input, optionally multi-line and with a hint shown below it in card layout, or a
+ * select. `optional` marks a text column a person may leave empty; `maxLength` bounds it in the form.
+ */
+export type RowsColumn =
+  | { key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized
+    hint?: Localized; multiline?: true; maxLength?: number }
+  | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[]; hint?: Localized }
+/**
+ * A `rows` field edits a list of records keyed by its first column. `grid` (the default) fits short records in a compact
+ * row; `cards` gives each record a bordered card with a visible label and optional hint per field, and full-width inputs
+ * for multi-line text such as commands. `addLabel` and `rowLabel` may word the Add button and card titles.
+ */
+export type RowsFieldSpec = FieldBase & { type: 'rows'; columns: RowsColumn[]; layout?: 'grid' | 'cards'; addLabel?: Localized
+  rowLabel?: Localized }
+/**
  * Configuration field specification; `rows` edits a list of records keyed by its first column, `choose` picks from
- * resolved source labels, and `fact` displays a read-only value from `facts`.
+ * resolved source labels, `wide` lets a select's options use the full field width, and `fact` displays a read-only value
+ * from `facts`.
  */
 export type FieldSpec =
   | FieldBase & { type: 'switch' }
-  | FieldBase & { type: 'select'; options: { value: string; label: Localized }[] }
+  | FieldBase & { type: 'select'; options: { value: string; label: Localized }[]; wide?: true }
   | FieldBase & { type: 'number'; min: number; max: number }
   | FieldBase & { type: 'text'; pattern?: string; readonly?: boolean; choose?: Localized }
   | FieldBase & { type: 'fact'; settings?: 'deployment' }
-  | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
+  | RowsFieldSpec
 
 export interface VariableSpec { key: string; description: Localized }
 export interface EnvironmentInput<C> {
