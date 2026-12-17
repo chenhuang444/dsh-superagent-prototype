@@ -3,7 +3,7 @@
 import { expect, it } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, all, find, tab, click, text } from './fixtures/panel.tsx'
-import { server, droppedReply, threadSummary } from './fixtures/panel-server.ts'
+import { server, droppedReply, threadSummary, ticketSummary } from './fixtures/panel-server.ts'
 
 usePanel()
 it('leads the overview with the pending Tickets, then problems, the last day and the Executor, each linking to its stage', async () => {
@@ -121,6 +121,15 @@ it('words a refused retry in the interface language by its code', async () => {
   await click(zh.confirm)
   expect(document.querySelector('.dt-toast')?.textContent).toBe(zh['userError.notRetryable'])
   expect(text()).not.toContain('Only an open ticket can be retried, and only when its worker last reported failed or blocked and no person has sent a message since, or when delivering an Input to its worker failed')
+})
+
+it('marks the repository, role and primary Ticket of a multi-repository Ticket on its overview card', async () => {
+  server.person = [ticketSummary({ repo: { id: 'web', role: 'change' }, group: { id: 'g-login', name: 'fix-login-abc123',
+    primary: true } })]
+  await mount()
+  expect(all('.dt-cards .dt-ticket .dt-tag').map(tag => tag.textContent)).toEqual(['web · 改动', '主工单'])
+  await remount(en)
+  expect(all('.dt-cards .dt-ticket .dt-tag').map(tag => tag.textContent)).toEqual(['web · Change', 'Primary ticket'])
 })
 
 it('shows the overview in English', async () => {

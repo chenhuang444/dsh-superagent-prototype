@@ -52,14 +52,18 @@ export const KV = {
     branchCi: record<{ branch?: string; failures?: string[]; revision: number }>('github-branch-ci'),
     ci: family<{ fingerprint: string; revision: number }, [number: number]>('github-ci:') },
   /**
-   * GitLab Source: per-list (`issues`, `merge_requests`) `updated_after` cursor; per-Thread (`issue:12`, `mr:34`) note cursor;
-   * default-branch pipeline state; and per-MR pipeline fingerprint and revision (`revision` counts reported changes so each
-   * produces a distinct Trigger ID).
+   * GitLab Source: per-list (`issues`, `merge_requests`) `updated_after` cursor; per-Thread (`issue:12`, `mr:34`, or
+   * `web:mr:34` for a companion repository) note cursor; default-branch pipeline state; and per-MR pipeline fingerprint and
+   * revision (`revision` counts reported changes so each produces a distinct Trigger ID). The primary repository keeps the
+   * original keys; companion repositories write their own `repo-…` families so the primary's records are untouched.
    */
   gitlab: { stream: family<{ since: string }, [stream: 'issues' | 'merge_requests']>('gitlab-stream:'),
     cursor: family<string, [thread: string]>('gitlab-cursor:'),
     branchCi: record<{ branch?: string; failures?: string[]; revision: number }>('gitlab-branch-ci'),
-    ci: family<{ fingerprint: string; revision: number }, [iid: number]>('gitlab-mr-ci:') },
+    ci: family<{ fingerprint: string; revision: number }, [iid: number]>('gitlab-mr-ci:'),
+    repoStream: family<{ since: string }, [repo: string, stream: 'issues' | 'merge_requests']>('gitlab-repo-stream:'),
+    repoBranchCi: family<{ branch?: string; failures?: string[]; revision: number }, [repo: string]>('gitlab-repo-branch-ci:'),
+    repoCi: family<{ fingerprint: string; revision: number }, [repo: string, iid: number]>('gitlab-repo-ci:') },
   /**
    * Feishu Source: known chats (`true` for direct messages); per-chat history cursor and active topics mapped from topic ID
    * to last-seen timestamp; and per-polled-thread seen message IDs and initialization flag.

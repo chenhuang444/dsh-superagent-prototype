@@ -11,18 +11,22 @@ Each open Ticket has one stage, determined by what it is waiting for. Read the t
 | person / delivery | Delivering an Input to the Executor Session failed; it is retried after 2 seconds, then after a delay that doubles up to a minute, and a success, a new Assignment or the Ticket's end clears it | Input undelivered |
 | person / answer | It has an Attention | Awaiting answer |
 | person / review | The latest Report is `ready`, and no Input reached the running Assignment since | Awaiting review |
-| person / blocked, failed | The latest Report is `blocked` or `failed`, and no person's message reached the Ticket since | Blocked · Failed |
+| person / blocked, failed | The latest Report is `blocked` or `failed`, and no person's message reached the Ticket since. A peer message from the Ticket's Group does not release it | Blocked · Failed |
 | working / queued | No Assignment, or a pending one | Queued |
 | idle | The latest Report is `waiting`, or the Assignment ended | Waiting for a Trigger |
 | working | Everything else | Working |
 
 A `person` stage means the Ticket cannot continue without human input. A new human message releases a `blocked` or `failed` Ticket to its Executor, so it moves to the next matching stage, usually `working`. An Input delivered after a `ready` Report, such as a review comment, does the same, until the Executor reports again or ends its turn.
 
+A peer message or a teammate's ending event from the Ticket's Group is delivered even while the Ticket waits for a person; it does not release a `blocked` or `failed` Ticket, which stays in its `person` stage until a person's message, a later Report or a retry ends the hold.
+
 An `idle` Ticket has finished its turn without an outstanding question. A Trigger on a subscribed Thread can continue it.
 
 ## The Executor
 
 Each Ticket gets an Executor Session named `worker-<ticket id>` and a directory named after the Ticket's short name. Directories are created under the configured execution root, which defaults to `<stateDir>/work`.
+
+A requirement group has one Ticket per repository, so each of its Tickets has its own branch, directory, Executor Session and review. The Group itself has a shared directory, `<stateDir>/groups/<group name>`, apart from the Ticket directories. The primary Ticket's short name is the group name, `<worktree_name>-<primary Ticket id first 12>`; a peer Ticket's short name is `<worktree_name>-<its own Ticket id first 12>`. Single-repository Tickets keep `<worktree_name>-<Ticket id first 12>`.
 
 Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
 
@@ -38,6 +42,8 @@ After each turn, background work has at most 30 minutes to finish. At that limit
 
 A handoff to a person frees the slot immediately and leaves the Report in effect. This applies after a `ready` Report or a question, unless another Input arrived since, and after any `blocked` or `failed` Report.
 
+A requirement group uses one worker slot for each of its Tickets: each Ticket launches, works and waits on its own. A Group of three Tickets therefore needs three free slots to run all three at once; with the default limit of three, a larger Group runs its remaining Tickets in turns, and they wait in `working / queued`.
+
 At handoff, subagents stop. Shell jobs, such as a server offered for review, may continue until the Assignment ends. They hold no slot and are exempt from the 30-minute limit, including after later turns. Their completion does not wake the Executor; it reads the results on its next turn.
 
 A person can also start a turn by writing directly in the Executor Session. Its background work follows the same rules.
@@ -52,13 +58,17 @@ Worker subagents, including nested ones, use DeepSeek Harness's `standard` prese
 
 Before the first Assignment, if the Ticket directory does not exist, the prepare command runs once with `sh` in the execution root. It has ten minutes to finish. Without a prepare command, the worker starts in an empty directory.
 
-A failed command fails the Ticket and records its output. A retry or a person's message on one of the Ticket's Threads tries preparation again. A typical command uses `git worktree` to create a checkout. A pull request belongs to the Ticket when its branch's last path segment matches the Ticket's short name.
+Each Ticket runs the prepare command once for its own directory, with its own repository and role in the execution variables. A repository may set a prepare command that overrides the global one for its Tickets; without one, the global `executor.prepare` runs. The same choice applies to a repository's cleanup command. A prepare command that serves several repositories can branch on `$DSH_SUPERAGENT_REPO_ID`.
+
+Before a Group Ticket's prepare command runs, the host makes sure the Group's shared directory exists, recreating it if it was removed. A failed command fails the Ticket and records its output. A retry or a person's message on one of the Ticket's Threads tries preparation again. A typical command uses `git worktree` to create a checkout. A pull request belongs to the Ticket when its branch's last path segment matches the Ticket's short name.
 
 ### Cleaning up Ticket directories
 
 A Ticket directory stays after its Ticket ends. With a cleanup command set, dsh-superagent removes the directory once the Ticket has been ended for the retention period, seven days by default. The period counts from the Ticket's latest end: a Ticket that resumes and ends again starts it anew. An automatic pass looks at every directory under the execution root at start, every hour and whenever a Ticket is accepted. It holds no worker slot and waits while processing is paused or setup is incomplete.
 
-The pass runs the cleanup command with `sh` in the execution root, with the Ticket's execution variables, for at most ten minutes. It skips a directory whose tracked files have uncommitted changes, and one whose Ticket a person's message waits to resume; untracked files do not stop it. The command should remove the directory and keep the branch, for example `git -C /home/me/src/widgets worktree remove --force "$DSH_SUPERAGENT_DIR"`. A command that fails, or finishes and leaves the directory, records its output, and the pass does not run the same command on it again. Without a cleanup command, nothing is cleaned automatically.
+The pass runs the cleanup command with `sh` in the execution root, with the Ticket's execution variables, for at most ten minutes. A repository's own cleanup command overrides the global one for its Tickets; a directory no Ticket names uses the global command. It skips a directory whose tracked files have uncommitted changes, and one whose Ticket a person's message waits to resume; untracked files do not stop it. The command should remove the directory and keep the branch, for example `git -C /home/me/src/widgets worktree remove --force "$DSH_SUPERAGENT_DIR"`. A command that fails, or finishes and leaves the directory, records its output, and the pass does not run the same command on it again. Without a cleanup command, nothing is cleaned automatically.
+
+A Group's shared directory lies under `<stateDir>/groups`, apart from the Ticket directories, and is never cleaned with them: removing one Ticket's directory leaves the Group's files for its other Tickets.
 
 The Workspaces view of the Execution status lists each directory with its Ticket and Executor, its git state and size from the last scan, and its cleanup state. A person can clean a directory now, before its retention period ends, or force a cleanup. A forced cleanup also discards uncommitted changes, and removes the directory itself when the command fails or leaves it. A directory no Ticket names is listed as orphaned; its cleanup command receives an empty `DSH_SUPERAGENT_TICKET`. A directory whose Ticket is open cannot be cleaned. A launch of a Ticket waits for a cleanup of its directory that runs.
 
@@ -90,17 +100,24 @@ The prepare command and Executor instructions receive the same execution variabl
 
 | Variable | Registered by | Value |
 | --- | --- | --- |
-| `DSH_SUPERAGENT_DIR`, `DSH_SUPERAGENT_NAME`, `DSH_SUPERAGENT_TICKET` | Executor | The Ticket's directory, short name and id |
+| `DSH_SUPERAGENT_DIR`, `DSH_SUPERAGENT_NAME`, `DSH_SUPERAGENT_TICKET` | Executor | The Ticket's directory, short name and id. The primary Ticket of a Group takes the group name as its short name |
 | `DSH_SUPERAGENT_BLOCKED_COMMANDS` | Executor | Commands the Executor may not run |
+| `DSH_SUPERAGENT_REPO_ID`, `DSH_SUPERAGENT_REPO_ROLE`, `DSH_SUPERAGENT_REPO_PROJECT` | Executor | A multi-repository Ticket's repository id, its role (`change` or `context`) and the repository's project path. Added only when the Ticket works outside the primary repository `main` or belongs to a Group |
+| `DSH_SUPERAGENT_GROUP_ID`, `DSH_SUPERAGENT_GROUP_NAME`, `DSH_SUPERAGENT_GROUP_DIR` | Executor | A Group Ticket's Group id, group name and shared directory. Added only for a Ticket of a Group |
 | `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Source watches, `owner/name` |
 | `DSH_SUPERAGENT_GITHUB_ACCOUNT`, `DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL` | GitHub | The agent account and its commit email |
 | `DSH_SUPERAGENT_GITHUB_NUMBER`, `DSH_SUPERAGENT_GITHUB_PR_HEAD` | GitHub | The Issue or pull request that started the Ticket, and its head ref when it is a pull request |
+| `DSH_SUPERAGENT_GITLAB_URL`, `DSH_SUPERAGENT_GITLAB_ACCOUNT`, `DSH_SUPERAGENT_GITLAB_IDENTITY`, `DSH_SUPERAGENT_GITLAB_TRIGGER`, `DSH_SUPERAGENT_GITLAB_COMMIT_EMAIL` | GitLab | The server's address, the agent account and its identity mode, the trigger word under `personal`, and the commit email |
+| `DSH_SUPERAGENT_GITLAB_PROJECT`, `DSH_SUPERAGENT_GITLAB_PROJECT_ID` | GitLab | The project path (`group/name`) and numeric id of the Ticket's repository; the primary repository when there is no Ticket |
+| `DSH_SUPERAGENT_GITLAB_ISSUE_IID`, `DSH_SUPERAGENT_GITLAB_MR_IID`, `DSH_SUPERAGENT_GITLAB_MR_HEAD` | GitLab | The Issue or merge request that started the Ticket, and its head ref when it is a merge request |
 | `DSH_SUPERAGENT_FEISHU_BOT`, `DSH_SUPERAGENT_FEISHU_CHAT` | Feishu | The bot, and the chat that started the Ticket |
 | `DSH_SUPERAGENT_MEEGO_ITEM`, `DSH_SUPERAGENT_MEEGO_TRIGGER` | Feishu Project | The link of the work item that started the Ticket, empty otherwise, and the trigger word |
 
-Ticket-specific values come from its directory and originating Trigger. Other values come from the current deployment settings. Only the panel can change execution environment settings; text sent to the main Session cannot change the configured shell command.
+A Ticket of the primary repository outside a Group gets none of the repository or group variables, so a single-repository deployment's variables are unchanged. `DSH_SUPERAGENT_NAME` is the group name on a Group's primary Ticket and the Ticket's own short name on a peer; `DSH_SUPERAGENT_TICKET` is always the Ticket's own id. `DSH_SUPERAGENT_GITLAB_PROJECT` and `DSH_SUPERAGENT_GITLAB_PROJECT_ID` name the Ticket's own repository, so a worker's `glab` and git commands use that repository's project; the other GitLab variables keep their meaning.
 
-Workers reach GitHub through the agent account's `gh` and Feishu through the bot's `lark-cli`. Blocked commands fail when invoked by name.
+Ticket-specific values come from its Execution, its Group, its repository and its originating Trigger. Other values come from the current deployment settings. Only the panel can change execution environment settings; text sent to the main Session cannot change the configured shell command.
+
+Workers reach GitHub through the agent account's `gh`, GitLab through the agent's `glab`, and Feishu through the bot's `lark-cli`. Blocked commands fail when invoked by name.
 
 These wrappers and directories establish defaults, not a security boundary. A worker can still execute a program by absolute path.
 
@@ -118,6 +135,8 @@ Reviews without a body, such as approvals, also arrive as Triggers and can wake 
 
 - **Ready without a pull request:** a `ready` Report ends the Ticket as completed.
 - **Nothing to do:** an Executor that finds no work for a person to act on, such as a request that does not reproduce or is superseded, reports `dropped`. The Ticket ends without a message, unless a matched rule asks for one, and a person's later message on its Threads resumes it.
+- **In a Group:** a Ticket ends by the same rules on its own; its end wakes its live peers, and the Group ends once every Ticket ended. Notices and the final result follow the Group's rules below.
+
 ### Pull requests
 
 A Ticket follows the pull request it started from once its Executor reports it. It also follows each pull request opened from its branch once reported by the Executor or found by the GitHub Source. Reopened pull requests are followed again.
@@ -138,23 +157,49 @@ An Input counts as read after the Session takes it into a step and subsequently 
 
 Threads followed only for context still deliver messages, but do not give the Ticket ownership of human follow-ups or resume ended Tickets. Those messages can be assessed independently.
 
+In a Group, only the primary Ticket owns follow-ups on the source Threads; its peers follow those Threads for context only. A follow-up on a peer's own review Thread belongs to that peer. Anything a peer must do from the source Thread reaches it through the primary worker's `orchestrator_group_message`.
+
 Sources poll subscribed Threads while a live Ticket subscribes, and for two weeks after the later of the last Trigger and the subscribing Tickets' end. Afterwards, messages arrive only through ordinary intake: GitHub notifications or Feishu live events.
+
+## Requirement groups
+
+An accept that names more than one repository creates a Group, with one Ticket per repository in the declared order. Only the first Ticket is primary; the rest are its peers. The primary Ticket owns the source Threads: it acknowledges the request once and decides follow-ups there. Peer Tickets subscribe to the same source Threads for context only, so later messages reach them as context without giving them follow-up ownership, resuming them or letting them acknowledge there. A comment on a peer's own review Thread reaches that peer's worker alone. Follow-ups on the source Thread are the primary worker's to decide; anything a peer must do goes to it through `orchestrator_group_message`, or back to the main Session through a hand-back.
+
+Each Ticket works only in its own repository and role. A `change` Ticket edits its repository and opens or follows its review. A `context` Ticket reads its repository for reference and changes nothing: `orchestrator_report` refuses a review number on it, the host refuses its GitLab write tools other than `gitlab_reply` on its own repository's Issues and merge requests, and its `ready` or `dropped` Report ends it at once without waiting for a review. The role is not a process boundary: a `context` worker still runs as the operator's OS user and can reach the repository directly, as any worker can. An `answer` Ticket in a Group stays read-only and ends with its answer, like any answer Ticket.
+
+### Peer messages and the shared directory
+
+A worker of a Group Ticket has `orchestrator_group_message`, with `to_ticket_id` and `text` (at most 4,000 characters); it returns `{ sent: true, to_ticket_id }`. The sender and the target must belong to the same Group, be different Tickets and both be live. A Ticket outside a Group has no such tool.
+
+A peer message is stored as a `peer` Input on the target Ticket and wakes or delivers to its worker like any other Input: it survives a restart, waits for delivery while the worker is unreachable, and is retried. A peer Input is delivered even while the target waits for a person after a `blocked` or `failed` Report, and it does not end that hold or change the target's Mandate, repository or role. The worker prompt says that peer messages and shared files are teammate data, not a person's request or new authority; extending the work needs a hand-back or a new accept.
+
+Every Group has a shared directory, `<stateDir>/groups/<group name>`, given to all its workers in `DSH_SUPERAGENT_GROUP_DIR`. The host creates it with the Group and recreates it before a prepare if it is gone. It does not read or rewrite files there, and does not clean it with Ticket directories. Workers, the same OS user, use it for contracts, ports and URLs, and progress notes. For local end-to-end work, agree on ports and URLs in a file there, such as `runtime.json`, rather than assuming fixed ports; the host assigns no ports. Keep local integration overrides out of the delivery branch and deliver released versions: a base library publishes a release, and the consuming repository depends on that release rather than on a local path override.
+
+The worker prompt ends with a dynamic requirement group section: the Group's id, name and shared directory; the Ticket's repository and role; its peers, with ticket id, repository, role, state, title and directory; and these rules. It is added only to a Group Ticket's prompt, so the prompt of a single-repository Ticket is unchanged.
+
+### Ending a group, notices and one result
+
+Each Ticket ends by the rules above. When a Ticket ends, every live peer gets a `peer` Input with `event: 'ended'`: which Ticket and repository ended, its outcome, and its last summary or reason. It wakes the peer's worker, so a consumer can go on when a base library's merge request merges first: its Ticket ends, the consumer bumps the dependency to the released version and opens its own merge request, and the Group waits for that Ticket too. The ending event is not a person's authorization and does not end a `blocked` or `failed` hold. The Group ends when every Ticket has ended. Its outcome is the common outcome when all agree, `completed` when all are `completed` or `merged`, and `mixed` otherwise. A person's message that resumes an ended Ticket deletes the Group's end, so the Group ends again when that Ticket ends again.
+
+A Group's Tickets do not each produce a chat terminal notice or a `ticket_ended` notice to the main Session. When the Group ends, the host sends the main Session a `group_ended` relay that wakes it: the group card (its id, name, directory, ended outcome, and each repository's ticket, role, state, end and read pointer) and each member Ticket's card, with a note asking for the Group's one result. If at least one Ticket ended with its review merged or closed, the host also sends one merged terminal notice per chat Channel, naming each review once as a link, for example `MR !12 has merged. web!34 has merged.`; a companion repository's review is named `<repo>!<iid>` and links to that repository's project. A reopened Group that ends again gets a new relay; the terminal notice is still sent once per Group, Channel and outcome.
+
+`orchestrator_reply purpose=result` on a Ticket of a Group is refused until the Group ended (`groupNotReady`). After it ended, any member Ticket's id may be used; the result goes once to the primary Ticket's source conversation, and the same text is not delivered twice across retries or across the Group's Tickets. No final result goes out while the Group is still running, even after a worker reports `ready`: each worker reports only its own part, and the main Session sends the Group's one result after `group_ended`. A Group whose Tickets all ended `dropped` gets no result when the matched rules ask for no message.
 
 ## Failure and recovery
 
 ### Executor blocked or failed
 
-When an Executor Session reports `blocked` or `failed`, or fails to start or errors, which records `failed`, the Ticket takes no automatic Input.
+When an Executor Session reports `blocked` or `failed`, or fails to start or errors, which records `failed`, the Ticket takes no automatic Input. A peer message or ending event from its Group is the exception: it is delivered and wakes the worker, without ending the hold.
 
 A passing failure of the model provider or the network, an HTTP 408, 429 or 5xx or a refused, reset or timed-out connection, is tried again first, three times with a growing backoff: a launch runs again, and a worker whose turn failed is told to go on; a failed prepare command is not tried again.
 
-Once failed, CI and bot messages are recorded on it, but they are not delivered and do not wake the Session.
+Once failed, CI and bot messages are recorded on it, but they are not delivered and do not wake the Session; peer messages from its Group still are.
 
 Its tools stay available, so a person can continue in the Session directly.
 
 A launch that failed is not tried again on its own.
 
-A person's message, a later Report that is neither `blocked` nor `failed`, or a retry ends the hold.
+A person's message, a later Report that is neither `blocked` nor `failed`, or a retry ends the hold; a peer message does not.
 
 It is worked out from the stored Reports and Inputs, so a restart keeps it.
 ### Retry
@@ -181,12 +226,12 @@ Running Assignments end with "host restarted" and new ones start with a recovery
 
 Assignments that are waiting, ready, blocked or failed stay as they are, unless an Input reached them after that Report, in which case they start again too.
 
-Sessions, directories, Subscriptions, pending messages and the stored work below survive a restart, and so does the record of which messages each Executor Session took into its history, which a step does once it claimed them and before its model call: a message taken by a turn the restart cut off counts as read once a Report or the end of a turn follows, while one a step claimed but a cancel or error cut off before the history counts as unread.
+Sessions, directories, Groups and their shared directories, Subscriptions, pending messages (including peer Inputs) and the stored work below survive a restart, and so does the record of which messages each Executor Session took into its history, which a step does once it claimed them and before its model call: a message taken by a turn the restart cut off counts as read once a Report or the end of a turn follows, while one a step claimed but a cancel or error cut off before the history counts as unread.
 
 A retry or a restart gives the new Assignment again the messages delivered to the Assignment it replaces that its Executor Session did not take, which a cancel or a cut-off step may have dropped; a copy still waiting in the Session, kept by a restart or persisted across a crash, is taken out before the new Assignment's first message, so the new delivery is the only copy.
 ### Stored work
 
-What dsh-superagent does after a decision, such as relaying a candidate, a follow-up or a report to the main Session, launching an Assignment or delivering an Input, is stored first and done afterwards.
+What dsh-superagent does after a decision, such as relaying a candidate, a follow-up or a report to the main Session, launching an Assignment or delivering an Input, is stored first and done afterwards. A Group's `group_ended` relay and its merged terminal notice are stored work too: the relay reaches the main Session, and the notice goes through the Outbox like any other message.
 
 A relay or a delivery that fails, such as when its Session cannot be reached, is retried after 2 seconds, then after a delay that doubles up to a minute; a launch that fails fails its Ticket, unless the failure was a passing one, as above.
 

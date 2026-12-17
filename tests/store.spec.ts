@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Store, SCHEMA_VERSION } from '../src/app/store.ts'
-import { MemoryRepositories, key, type Assignment, type Decision, type Repositories, type Thread, type Ticket } from '../src/core/index.ts'
+import { MemoryRepositories, key, type Assignment, type Decision, type Group, type Repositories, type Thread, type Ticket } from '../src/core/index.ts'
 import { threadFacts } from '../src/app/views/records.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
@@ -246,6 +246,23 @@ it('lists in the same order in SQLite and in memory, and undoes a failed nested 
   store.close()
 })
 
+it('persists requirement groups, including their ending, alongside tickets', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const group: Group = { id: 'group-1', name: 'fix-dates-abcd1234', directory: '/state/groups/fix-dates-abcd1234',
+    repos: [{ ticketId: 't1', repoId: 'web', role: 'change' }, { ticketId: 't2', repoId: 'proto', role: 'context' }],
+    origin: { triggerId: 'tr1', triggerIds: ['tr1'] }, createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z' }
+  const store = new Store(path)
+  store.groups.save(group)
+  expect(store.groups.get('group-1')).toEqual(group)
+  expect(store.groups.list()).toEqual([group])
+  store.groups.save({ ...group, ended: { at: '2026-09-02T00:00:00.000Z', outcome: 'completed' } })
+  expect(store.groups.get('group-1')?.ended).toEqual({ at: '2026-09-02T00:00:00.000Z', outcome: 'completed' })
+  store.close()
+  // Reopening an existing database keeps its groups; the table is created on open for databases from before groups.
+  const reopened = new Store(path)
+  expect(reopened.groups.list()).toEqual([{ ...group, ended: { at: '2026-09-02T00:00:00.000Z', outcome: 'completed' } }])
+  reopened.close()
+})
 it('creates the state directory for its owner alone, and the database readable by its owner alone', () => {
   const path = join(directory, 'state', 'orchestrator.sqlite')
   new Store(path).close()

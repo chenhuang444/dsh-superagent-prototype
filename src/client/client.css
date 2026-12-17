@@ -132,6 +132,22 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-row-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .dt-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .dt-rows-item { display: grid; grid-template-columns: repeat(var(--dt-columns), minmax(0, 1fr)) auto; gap: 8px; align-items: center; }
+.dt-repo-list { gap: 10px; }
+.dt-repo-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, transparent); min-width: 0; }
+.dt-repo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.dt-repo-title { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.dt-repo-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 12px; align-items: start; }
+.dt-repo-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 13px; line-height: 20px; }
+.dt-repo-field-wide { grid-column: 1 / -1; }
+.dt-repo-label-row { display: inline-flex; align-items: center; gap: 6px; }
+.dt-repo-label { color: var(--dsw-alias-label-secondary); }
+.dt-repo-optional { color: var(--dsw-alias-label-tertiary); font-size: 12px; font-weight: 400; }
+.dt-repo-hint { color: var(--dsw-alias-label-caption); font-size: 12px; line-height: 18px; }
+.dt-repo-field .dt-input, .dt-repo-field .dt-textarea, .dt-repo-field .dt-select { width: 100%; }
+.dt-repo-field .dt-repo-readonly { background: var(--dsw-alias-interactive-bg-hover); }
+@container (max-width: 640px) {
+  .dt-repo-fields { grid-template-columns: 1fr; }
+}
 .dt-filter-gap { flex: 1; }
 .dt-page-head { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .dt-page-head > .dt-btn { margin-left: -10px; }
@@ -337,6 +353,7 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-ticket-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsw-alias-label-primary); }
 .dt-ticket-note-error { color: var(--dsw-alias-state-error-primary); }
 .dt-ticket-actions { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; min-height: 30px; margin-top: 2px; }
+.dt-group-peer[data-self='true'] { background: var(--dsw-alias-bg-module-platform); }
 /* Pass pointer events through action containers to the row link, keeping only child controls interactive. */
 .dt-ticket-actions, .dt-row-buttons, .dt-row-actions { pointer-events: none; }
 .dt-ticket-actions > *, .dt-row-buttons > *, .dt-row-actions > * { pointer-events: auto; }
@@ -388,6 +405,8 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-admission-slot { display: inline-flex; flex: none; width: 16px; }
 .dt-info-warn { color: var(--dsw-alias-state-warn-primary); }
 .dt-field-segmented { max-width: 240px; }
+.dt-field-segmented-wide { max-width: 100%; }
+.dt-field-segmented-wide .dt-segment { height: auto; min-height: 28px; padding: 4px 10px; white-space: normal; text-align: center; }
 .dt-tool-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
 .dt-tool { display: flex; flex-direction: column; gap: 2px; }
 .dt-tool-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }

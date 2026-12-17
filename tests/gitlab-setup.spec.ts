@@ -53,7 +53,10 @@ describe('GitLab setup', () => {
       account: { kind: 'gitlab', login: 'agent-bot', email: 'agent-bot@users.example.com', repository: 'acme/widgets', web: 'https://gitlab.example.com' } })
     expect(deployment).not.toHaveProperty('github')
     expect(deployment.gitlab).not.toHaveProperty('workerCli')
-    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger'], feishu: ['cli'],
+    // Without companion repositories the catalog holds the primary repository alone, named by its canonical path.
+    expect(deployment.repos).toEqual([{ id: 'main', forge: 'gitlab', source: 'gitlab', project: 'acme/widgets', projectId: 42,
+      defaultBranch: 'main', web: 'https://gitlab.example.com' }])
+    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos'], feishu: ['cli'],
       meego: ['cli', 'profile'] })
   })
   it('keeps the port in the host glab is asked for, and uses the project\'s canonical path and a subgroup', async () => {
@@ -111,6 +114,104 @@ describe('GitLab setup', () => {
     for (const project of ['widgets', 'acme/', '/acme/widgets', 'acme/wid gets']) {
       await expect(resolveGitlab(machine(), { ...config, project }, fake(answers()), path)).rejects.toThrow('group/name')
     }
+  })
+  describe('companion repositories', () => {
+    const WEB = { id: 43, path_with_namespace: 'acme/web', default_branch: 'main',
+      permissions: { project_access: { access_level: 30 }, group_access: null } }
+    const withRepos = (repos: unknown[], extra: Record<string, unknown> = {}) => ({ ...config, repos, ...extra })
+    const answersWithWeb = (overrides: Record<string, unknown> = {}) => answers({ 'gitlab.example.com projects/acme%2Fweb': WEB, ...overrides })
+    const companionFails = (code: string, values: Record<string, unknown>, repos: unknown[], probe: Probe) =>
+      expect(resolveGitlab(machine(), withRepos(repos), probe, path)).rejects.toMatchObject({ place: 'gitlab', code, values: expect.objectContaining(values) })
+    it('resolves companions after the primary, canonicalizing each and keeping its description and prepare/cleanup overrides', async () => {
+      const calls: string[][] = []
+      const moved = { ...WEB, path_with_namespace: 'acme/platform/web', default_branch: 'develop' }
+      const deployment = await resolveGitlab(machine(), withRepos([{ id: 'web', project: 'acme/old-web', description: '  Frontend web app  ',
+        prepare: 'npm ci', cleanup: 'npm run clean' }]),
+      fake(answers({ 'gitlab.example.com projects/acme%2Fold-web': moved }), calls), path)
+      expect(calls.map(argv => argv[4])).toEqual(['user', 'projects/acme%2Fwidgets', 'projects/acme%2Fold-web', 'personal_access_tokens/self'])
+      expect(deployment.repository).toBe('acme/widgets')
+      expect(deployment.repos).toEqual([
+        { id: 'main', forge: 'gitlab', source: 'gitlab', project: 'acme/widgets', projectId: 42, defaultBranch: 'main', web: 'https://gitlab.example.com' },
+        { id: 'web', forge: 'gitlab', source: 'gitlab', project: 'acme/platform/web', projectId: 43, defaultBranch: 'develop',
+          web: 'https://gitlab.example.com', description: 'Frontend web app', prepare: 'npm ci', cleanup: 'npm run clean' },
+      ])
+      expect(deployment.gitlab).toMatchObject({ projectId: 42, accessLevel: 30 })
+      expect(deployment.account).toMatchObject({ repository: 'acme/widgets' })
+    })
+    it('drops empty description and prepare/cleanup overrides so the global ones apply, and keeps an unreported default branch out', async () => {
+      const noBranch = { ...WEB, default_branch: null }
+      const deployment = await resolveGitlab(machine(), withRepos([{ id: 'web', project: 'acme/web', description: '', prepare: '', cleanup: '  ' }]),
+        fake(answersWithWeb({ 'gitlab.example.com projects/acme%2Fweb': noBranch })), path)
+      expect(deployment.repos[1]).toEqual({ id: 'web', forge: 'gitlab', source: 'gitlab', project: 'acme/web', projectId: 43, web: 'https://gitlab.example.com' })
+    })
+    it('verifies Developer access on each companion and names the repository in setup errors', async () => {
+      const repos = [{ id: 'web', project: 'acme/web' }]
+      await companionFails('gitlabRepoUnreadable', { account: 'agent-bot', project: 'acme/web', repo: 'web', output: 'glab: 404 Not Found (HTTP 404)' },
+        repos, fake(answers()))
+      await companionFails('gitlabRepoUnreported', { project: 'acme/web', repo: 'web' }, repos,
+        fake(answers({ 'gitlab.example.com projects/acme%2Fweb': { id: 43 } })))
+      await companionFails('gitlabRepoReadOnly', { account: 'agent-bot', project: 'acme/web', repo: 'web' }, repos,
+        fake(answersWithWeb({ 'gitlab.example.com projects/acme%2Fweb': { ...WEB, permissions: { project_access: { access_level: 20 }, group_access: null } } })))
+      // Group-level Developer access counts too.
+      await expect(resolveGitlab(machine(), withRepos(repos), fake(answers({ 'gitlab.example.com projects/acme%2Fweb':
+        { ...WEB, permissions: { project_access: null, group_access: { access_level: 40 } } } })), path))
+        .resolves.toMatchObject({ repos: [{ id: 'main' }, { id: 'web' }] })
+    })
+    it('refuses reserved and repeated ids, and projects repeating the primary or each other, before probing companions', async () => {
+      const reserved = 'main, ci, issues, merge_requests, commits'
+      // merge_requests has an underscore, which the id pattern refuses before the reserved check; the rest reach it.
+      for (const id of ['main', 'ci', 'issues', 'commits']) {
+        const calls: string[][] = []
+        await expect(resolveGitlab(machine(), withRepos([{ id, project: 'acme/web' }]), fake(answers(), calls), path))
+          .rejects.toMatchObject({ place: 'gitlab', code: 'gitlabRepoReservedId', values: { repo: id, reserved } })
+        expect(calls.map(argv => argv[4])).toEqual(['user', 'projects/acme%2Fwidgets'])
+      }
+      await companionFails('gitlabRepoDuplicateId', { repo: 'web' },
+        [{ id: 'web', project: 'acme/one' }, { id: 'web', project: 'acme/two' }], fake(answers()))
+      // Same project as the primary, compared without case.
+      for (const project of ['acme/widgets', 'ACME/Widgets']) {
+        await companionFails('gitlabRepoDuplicateProject', { project, repo: 'web' }, [{ id: 'web', project }], fake(answers()))
+      }
+      await companionFails('gitlabRepoDuplicateProject', { project: 'acme/shared', repo: 'b' },
+        [{ id: 'a', project: 'acme/shared' }, { id: 'b', project: 'acme/shared' }], fake(answers()))
+      // Paths are compared after canonicalization: a renamed project landing on the primary or on another companion is a duplicate.
+      await companionFails('gitlabRepoDuplicateProject', { project: 'acme/widgets', repo: 'web' }, [{ id: 'web', project: 'acme/old' }],
+        fake(answers({ 'gitlab.example.com projects/acme%2Fold': { ...WEB, path_with_namespace: 'acme/widgets' } })))
+      await companionFails('gitlabRepoDuplicateProject', { project: 'acme/shared', repo: 'b' },
+        [{ id: 'a', project: 'acme/shared' }, { id: 'b', project: 'acme/old' }],
+        fake(answers({ 'gitlab.example.com projects/acme%2Fold': { ...WEB, path_with_namespace: 'acme/shared' },
+          'gitlab.example.com projects/acme%2Fshared': { ...WEB, id: 44, path_with_namespace: 'acme/shared' } })))
+      // A companion whose path moved onto a later companion's configured path is caught when that later one is probed.
+      await companionFails('gitlabRepoDuplicateProject', { project: 'acme/shared', repo: 'b' },
+        [{ id: 'a', project: 'acme/old' }, { id: 'b', project: 'acme/shared' }],
+        fake(answers({ 'gitlab.example.com projects/acme%2Fold': { ...WEB, path_with_namespace: 'acme/shared' },
+          'gitlab.example.com projects/acme%2Fshared': { ...WEB, id: 44, path_with_namespace: 'acme/shared' } })))
+    })
+    it('checks companion projects before the worker and token checks in personal mode', async () => {
+      const personal = { ...config, identity: 'personal', workerCli: 'glab-worker', trigger: 'bot', repos: [{ id: 'web', project: 'acme/web' }] }
+      const calls: string[][] = []
+      const tokens = answers({ 'worker gitlab.example.com user': USER, 'gitlab.example.com projects/acme%2Fweb': WEB,
+        'gitlab.example.com personal_access_tokens/self': { scopes: ['api'], expires_at: '2027-02-01' },
+        'worker gitlab.example.com personal_access_tokens/self': { scopes: ['read_api', 'write_repository'], expires_at: '2027-01-15' } })
+      const deployment = await resolveGitlab(machine(), personal, fake(tokens, calls), path)
+      expect(calls.map(argv => `${argv[0] === workerCli ? 'worker' : 'agent'} ${argv[4]}`)).toEqual(['agent user', 'agent projects/acme%2Fwidgets',
+        'agent projects/acme%2Fweb', 'worker user', 'agent personal_access_tokens/self', 'worker personal_access_tokens/self'])
+      expect(deployment.repos).toHaveLength(2)
+    })
+    it('validates companion ids, projects, sizes and count in the configuration schema, and accepts ten repositories', async () => {
+      const bad = async (repos: unknown[]) => expect(resolveGitlab(machine(), withRepos(repos), fake(answers()), path)).rejects.toThrow()
+      for (const id of ['Web', '1web', 'web_x', 'web!', 'a'.repeat(33), '']) await bad([{ id, project: 'acme/web' }])
+      for (const project of ['web', 'acme/', '/acme/web', 'acme/wid gets']) await bad([{ id: 'web', project }])
+      await bad([{ id: 'web', project: 'acme/web', description: 'x'.repeat(501) }])
+      await bad([{ id: 'web', project: 'acme/web', prepare: 'x'.repeat(4001) }])
+      await bad(Array.from({ length: 11 }, (_, index) => ({ id: `repo${index}`, project: `acme/repo${index}` })))
+      const repos = Array.from({ length: 10 }, (_, index) => ({ id: `repo-${index}`, project: `acme/repo${index}` }))
+      const many = Object.fromEntries(repos.map((repo, index) => [`gitlab.example.com projects/${encodeURIComponent(repo.project)}`,
+        { ...WEB, id: 50 + index, path_with_namespace: repo.project }]))
+      const deployment = await resolveGitlab(machine(), withRepos(repos), fake(answers(many)), path)
+      expect(deployment.repos.map(repo => repo.id)).toEqual(['main', ...repos.map(repo => repo.id)])
+      expect(deployment.repos.at(-1)).toMatchObject({ id: 'repo-9', project: 'acme/repo9', projectId: 59 })
+    })
   })
   describe('personal mode', () => {
     const personal = { ...config, identity: 'personal', workerCli: 'glab-worker', trigger: 'bot' }

@@ -3,23 +3,40 @@ import { expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AssessmentSchema, EvalReadSchema, MasterAssessor, type AssessorHost } from '../src/app/assessment.ts'
 import { mainAdmissionPolicy } from '../src/app/context.ts'
+import { repositoriesPayload, resolveRepos, sourceRepoOf } from '../src/app/repos.ts'
 import { Engine, MemoryRepositories, type Executor, type Policy, type Trigger } from '../src/core/index.ts'
 import type { Commands } from '../src/infra/commands.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { testDeployment } from './fixtures/deployment.ts'
+import type { Deployment } from '../src/deployment.ts'
+import { testDeployment, testGitlabDeployment, testMultiRepoDeployment, testRepo } from './fixtures/deployment.ts'
 import { deferred } from './fixtures/async.ts'
 import { githubKind } from '../src/sources/github.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
+import '../src/forge/gitlab.ts'
 
 /** Assessor fixture backed by in-memory repositories and fake GitHub Issue and file reads. */
 function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.from({ length: 5 }, (_, i) => `comment ${i}`),
-  threadContext?: AssessorHost['threadContext']) {
+  threadContext?: AssessorHost['threadContext'], options: { deployment?: Deployment; mode?: 'auto' | 'observe' } = {}) {
+  const deployment = options.deployment ?? testDeployment()
+  const settings = () => SettingsSchema.parse({ eval: { mode: options.mode ?? 'observe' } })
   const comments = bodies.map((body, i) => ({ id: i, html_url: `https://github.com/acme/widgets/issues/1#c${i}`,
     user: { login: 'bob' }, created_at: '2026-09-09T00:00:00Z', body }))
   const gate = { issue: undefined as Promise<void> | undefined }
+  /** Repository reads the fake GitLab API answered: the scoped repository and the API path read. */
+  const repoReads: { repoId: string; path: string }[] = []
+  let currentRepo = 'main'
   const commands = {
-    repository: 'acme/widgets', deployment: testDeployment(),
+    repository: deployment.repository, deployment,
     withSignal() { return commands },
+    withRepo(repoId: string) { currentRepo = repoId; return commands },
+    gitlab: vi.fn(async (schema: unknown, ..._rest: string[]) => {
+      // A string first argument is the raw API path; otherwise it is a schema parsing the JSON answer.
+      if (typeof schema === 'string') {
+        repoReads.push({ repoId: currentRepo, path: schema })
+        return currentRepo === 'web' ? 'export const value = 2\n' : 'export const value = 1\n'
+      }
+      return { default_branch: 'main' }
+    }),
     gh: vi.fn(async (args: string[]) => {
       await gate.issue
       const number = Number(/issues\/(\d+)/.exec(args[1]!)?.[1])
@@ -33,11 +50,11 @@ function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.fr
       : (schema as { parse(value: unknown): unknown }).parse(await (commands as unknown as { gh(args: string[]): Promise<unknown> }).gh(['api', rest[0]!]))),
   } as unknown as Commands
   const repo = new MemoryRepositories()
-  const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+  const sources = new SourceRegistry(() => settings())
   sources.register(githubKind)
   let engine!: Engine
   const host: AssessorHost = {
-    get engine() { return engine }, commands, deployment: testDeployment(), settings: () => SettingsSchema.parse({}),
+    get engine() { return engine }, commands, deployment, settings,
     threadContext: threadContext ?? (trigger => sources.threadContext(trigger)),
     effects: { enqueue: () => {}, handle: () => {} }, paused: () => false, deliver: async () => {}, candidateCard: async candidate => ({ eval_id: candidate.evalId }),
   }
@@ -57,7 +74,7 @@ function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.fr
   // Per-Eval state retained by the assessor and released when the Eval ends.
   const kept = assessor as unknown as { evals: Map<string, unknown> }
   const size = () => kept.evals.size
-  return { repo, engine, assessor, tools, size, gate }
+  return { repo, engine, assessor, tools, size, gate, repoReads }
 }
 const issue = (n: number): Trigger => ({ id: `issue-${n}`, source: 'github', threads: [{ source: 'github', id: String(n) }], actor: { source: 'github', id: 'bob' }, human: true,
   at: new Date(Date.UTC(2026, 8, 9, 0, 0, n)).toISOString(), text: `issue ${n}`, url: `https://github.com/acme/widgets/issues/${n}`, meta: { number: n } })
@@ -180,4 +197,112 @@ it('lets the main Session read on from the cursor its loaded window ends with, a
   s2.engine.receive(long); s2.engine.receive({ ...issue(3), threads: issue(1).threads }); s2.engine.evaluateDue()
   const other = await s2.assessor.context('issue-3', signal) as { batch: Record<string, unknown>[] }
   expect(other.batch).toEqual([expect.objectContaining({ trigger_id: 'long', chars: long.text.length, read: 'trigger/long' })])
+})
+
+/** A GitLab Trigger of an Issue in `repo` (`main` has no repo id in its meta, as the Source records it). */
+const gitlabIssue = (repo: string): Trigger => ({ id: 'issue-1', source: 'gitlab',
+  threads: [{ source: 'gitlab', id: `${repo === 'main' ? '' : `${repo}:`}issue:1` }], actor: { source: 'gitlab', id: 'alice' }, human: true,
+  addressed: 'mention', at: '2026-09-09T00:00:01Z', text: 'please fix both',
+  url: `https://gitlab.example.com/acme/${repo === 'main' ? 'widgets' : repo}/-/issues/1`,
+  meta: { iid: 1, isMr: false, kind: 'issue', ...(repo === 'main' ? {} : { repoId: repo }) } })
+/** A GitLab thread context whose one page holds the trigger's own message. */
+const gitlabContext = (): NonNullable<AssessorHost['threadContext']> => () => ({
+  messageId: 'm0', images: () => [], image: async () => { throw new Error('No images') },
+  read: async () => ({ messages: [{ id: 'm0', from: 'alice', at: '2026-09-09T00:00:01Z', text: 'please fix both' }], body: { messages: [] } }),
+})
+
+it('chooses repositories: defaults, order, deduplication, source repository first, and validation', () => {
+  const repos = testMultiRepoDeployment().repos
+  expect(resolveRepos({ repos }, undefined, undefined)).toEqual([{ id: 'main', role: 'change' }])
+  // No declaration takes the source repository, or main for a source not bound to a repository.
+  expect(resolveRepos({ repos }, undefined, 'web')).toEqual([{ id: 'web', role: 'change' }])
+  expect(resolveRepos({ repos }, [], 'web')).toEqual([{ id: 'web', role: 'change' }])
+  // A non-repo-bound request uses its declared order and adds neither main nor another repository.
+  expect(resolveRepos({ repos }, [{ repo_id: 'web' }], undefined)).toEqual([{ id: 'web', role: 'change' }])
+  expect(resolveRepos({ repos }, [{ repo_id: 'web', role: 'change' }, { repo_id: 'main', role: 'context' }], undefined))
+    .toEqual([{ id: 'web', role: 'change' }, { id: 'main', role: 'context' }])
+  // One target is always a change ticket, even a companion repository declared as context.
+  expect(resolveRepos({ repos }, [{ repo_id: 'web', role: 'context' }], undefined)).toEqual([{ id: 'web', role: 'change' }])
+  // Duplicates keep the first declaration.
+  expect(resolveRepos({ repos }, [{ repo_id: 'web', role: 'change' }, { repo_id: 'web', role: 'context' }], undefined))
+    .toEqual([{ id: 'web', role: 'change' }])
+  // A repo-bound source already declared moves first keeping its declared role; the others keep their relative order.
+  expect(resolveRepos({ repos }, [{ repo_id: 'main', role: 'context' }, { repo_id: 'web', role: 'change' }], 'web'))
+    .toEqual([{ id: 'web', role: 'change' }, { id: 'main', role: 'context' }])
+  expect(resolveRepos({ repos }, [{ repo_id: 'main', role: 'change' }, { repo_id: 'web', role: 'context' }], 'web'))
+    .toEqual([{ id: 'web', role: 'context' }, { id: 'main', role: 'change' }])
+  // A repo-bound source missing from the declaration is prepended as context; no other repository is added.
+  expect(resolveRepos({ repos }, [{ repo_id: 'main', role: 'change' }], 'web')).toEqual([{ id: 'web', role: 'context' }, { id: 'main', role: 'change' }])
+  expect(resolveRepos({ repos }, [{ repo_id: 'web', role: 'change' }], 'main')).toEqual([{ id: 'main', role: 'context' }, { id: 'web', role: 'change' }])
+  // Unknown repositories and roles are refused with the configured repositories or roles named.
+  expect(() => resolveRepos({ repos }, [{ repo_id: 'mobile' }], 'main')).toThrow('Unknown repository "mobile"; this deployment\'s repositories are main, web')
+  expect(() => resolveRepos({ repos }, [{ repo_id: 'web', role: 'write' as never }], undefined)).toThrow('Unknown repository role "write"; use change or context')
+  expect(() => resolveRepos({ repos }, undefined, 'mobile')).toThrow('Unknown repository "mobile"')
+})
+
+it('binds GitHub and GitLab triggers to repositories and Feishu and Meego triggers to none', () => {
+  const trigger = (source: string, meta: Record<string, unknown> = {}, channel?: Trigger['channel']): Trigger =>
+    ({ id: 't', source, threads: [{ source, id: 'x' }], actor: { source, id: 'alice' }, human: true, at: '', text: 'x', meta, ...(channel ? { channel } : {}) })
+  expect(sourceRepoOf(trigger('github'))).toBe('main')
+  expect(sourceRepoOf(trigger('gitlab', { repoId: 'web' }))).toBe('web')
+  expect(sourceRepoOf(trigger('gitlab', {}, { source: 'gitlab', thread: 'gitlab:web:mr:12', address: { repo: 'web', project: 'acme/web' } }))).toBe('web')
+  expect(sourceRepoOf(trigger('gitlab'))).toBe('main')
+  expect(sourceRepoOf(trigger('feishu', { chatId: 'oc' }))).toBeUndefined()
+  expect(sourceRepoOf(trigger('meego'))).toBeUndefined()
+  // The catalog and source repository appear only when the deployment has more than one repository.
+  const repos = testMultiRepoDeployment().repos
+  expect(repositoriesPayload([testRepo('main', 'acme/widgets')], 'main')).toEqual({})
+  expect(repositoriesPayload(repos, 'web')).toEqual({ repositories: [
+    { id: 'main', forge: 'gitlab', project: 'acme/widgets', primary: true, default_branch: 'main' },
+    { id: 'web', forge: 'gitlab', project: 'acme/web', primary: false, default_branch: 'main' }], source_repo: 'web' })
+  expect(repositoriesPayload(repos, undefined)).not.toHaveProperty('source_repo')
+})
+
+it('shows repositories and source_repo only to a multi-repository assessment, and reads files from the named repository', async () => {
+  const s = setup('inferred', undefined, gitlabContext(), { deployment: testMultiRepoDeployment() })
+  s.engine.receive(gitlabIssue('web')); s.engine.evaluateDue()
+  const context = await s.assessor.context('issue-1', signal)
+  expect(context).toMatchObject({ source: { kind: 'gitlab', thread: 'gitlab:web:issue:1' }, source_repo: 'web', repositories: [
+    { id: 'main', forge: 'gitlab', project: 'acme/widgets', primary: true, default_branch: 'main' },
+    { id: 'web', forge: 'gitlab', project: 'acme/web', primary: false, default_branch: 'main' }] })
+  const read = (args: Record<string, unknown>) => s.tools.orchestrator_eval_read!({ trigger_id: 'issue-1', resource: 'file', path: 'src/value.ts', offset: 0, ...args }, signal)
+  // A file read defaults to the source repository; `repo` reads another; the two do not share a cache entry.
+  expect((await read({}) as { text: string }).text).toBe('export const value = 2\n')
+  expect((await read({ repo: 'main' }) as { text: string }).text).toBe('export const value = 1\n')
+  expect(s.repoReads).toEqual([{ repoId: 'web', path: 'repository/files/src%2Fvalue.ts/raw?ref=main' },
+    { repoId: 'main', path: 'repository/files/src%2Fvalue.ts/raw?ref=main' }])
+  await expect(read({ repo: 'mobile' })).rejects.toThrow('Unknown repository "mobile"; this deployment\'s repositories are main, web')
+  // `repo` belongs to file/directory reads only, and schema validation rejects it elsewhere.
+  expect(() => s.tools.orchestrator_eval_read!({ trigger_id: 'issue-1', resource: 'message', repo: 'web', offset: 0 }, signal)).toThrow('repo is only for file/directory')
+  expect(EvalReadSchema.safeParse({ trigger_id: 't', resource: 'message', repo: 'web' }).success).toBe(false)
+  expect(EvalReadSchema.safeParse({ trigger_id: 't', resource: 'file', path: 'a.ts', repo: 'web' }).success).toBe(true)
+  // A single-repository deployment keeps the payload it had.
+  const single = setup('inferred', undefined, gitlabContext(), { deployment: testGitlabDeployment() })
+  single.engine.receive(gitlabIssue('main')); single.engine.evaluateDue()
+  const bare = await single.assessor.context('issue-1', signal)
+  expect(bare).not.toHaveProperty('repositories')
+  expect(bare).not.toHaveProperty('source_repo')
+})
+
+it('accepts several repositories as a requirement group and refuses an unknown repository before creating any ticket', async () => {
+  const s = setup('inferred', undefined, gitlabContext(), { deployment: testMultiRepoDeployment(), mode: 'auto' })
+  s.engine.receive(gitlabIssue('web')); s.engine.evaluateDue()
+  const base = { trigger_id: 'issue-1', decision: 'accept', title: 'Fix login', worktree_name: 'fix-login', scope: 'fix the login',
+    reason: 'Explicit request', intent_evidence: '"please fix both"', acknowledgement: '收到。',
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+    direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'it names the change' } }
+  await expect(s.tools.orchestrator_eval_decide!({ ...base, repos: [{ repo_id: 'mobile' }] }, signal))
+    .rejects.toThrow('Unknown repository "mobile"; this deployment\'s repositories are main, web')
+  expect(s.repo.tickets.list()).toEqual([])
+  expect(s.repo.groups.list()).toEqual([])
+  // The request declared the source repository (web) second and main as context: web moves first keeping change, main stays context.
+  const decided = await s.tools.orchestrator_eval_decide!({ ...base,
+    repos: [{ repo_id: 'main', role: 'context' }, { repo_id: 'web', role: 'change' }] }, signal) as Record<string, unknown>
+  const group = s.repo.groups.list()[0]!
+  expect(group.repos.map(entry => [entry.repoId, entry.role])).toEqual([['web', 'change'], ['main', 'context']])
+  const [primaryId, contextId] = group.repos.map(entry => entry.ticketId) as [string, string]
+  expect(decided).toEqual({ state: 'accept', ticket_id: primaryId, ticket_ids: [primaryId, contextId], group_id: group.id, reason: 'Explicit request' })
+  expect(group.name).toMatch(/^fix-login-[0-9a-f]{12}$/)
+  expect(s.repo.tickets.get(primaryId)).toMatchObject({ groupId: group.id, execution: { repoId: 'web', role: 'change' } })
+  expect(s.repo.tickets.get(contextId)).toMatchObject({ groupId: group.id, execution: { repoId: 'main', role: 'context' } })
 })

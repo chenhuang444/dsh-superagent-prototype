@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 // The Executor tools first: they load the resources the shared tool primitives read.
 import { executorTools, type ExecutorToolsHost } from '../src/app/tools/executor.ts'
@@ -12,12 +12,14 @@ import { gitlabForge } from '../src/forge/gitlab.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import type { Tool } from '../src/app/tools/tool.ts'
-import { testDeployment, testGitlab, testGitlabDeployment } from './fixtures/deployment.ts'
-import { agentMr, execution, gitlabHost, glab, note, refused, ticket, WEB } from './fixtures/gitlab.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { agentMr, agentWebMr, execution, gitlabHost, glab, note, refused, ticket, WEB, WEB_REPO } from './fixtures/gitlab.ts'
 
+afterEach(() => vi.restoreAllMocks())
 const signal = new AbortController().signal
-const setup = (fields: Partial<Ticket> = {}, personal = false) => {
-  const h = gitlabHost({}, personal ? { deployment: testGitlabDeployment({ gitlab: testGitlab({ identity: 'personal' }) }) } : {})
+const setup = (fields: Partial<Ticket> = {}, options: { personal?: boolean; deployment?: ReturnType<typeof testGitlabDeployment> } = {}) => {
+  const deployment = options.deployment ?? (options.personal ? testGitlabDeployment({ gitlab: testGitlab({ identity: 'personal' }) }) : testGitlabDeployment())
+  const h = gitlabHost({}, { deployment })
   h.store.tickets.save(ticket('t1', { execution: execution('fix-1'),
     channels: [{ source: 'gitlab', thread: 'gitlab:issue:3', address: { kind: 'issue', iid: '3' } }],
     follows: [{ thread: 'gitlab:mr:9', own: true }, { thread: 'gitlab:mr:12', own: false }], ...fields }))
@@ -60,7 +62,7 @@ it('writes only to the ticket\'s own Issues and MRs, never one it follows for co
 
 it('signs and marks a reply, posts it into its discussion, and posts nothing again when retried', async () => {
   for (const personal of [false, true]) {
-    const h = setup({}, personal)
+    const h = setup({}, { personal })
     const posted: string[] = []
     const calls = glab(h.commands, {
       'merge_requests/9/notes': () => posted.map((body, index) => note(80 + index, 'agent-bot', body)),
@@ -81,7 +83,7 @@ it('signs and marks a reply, posts it into its discussion, and posts nothing aga
 })
 
 it('opens an MR only from the ticket\'s branch, signs its description, and returns an open one of the account', async () => {
-  const h = setup({}, true)
+  const h = setup({}, { personal: true })
   let created: string[] = []
   const open: unknown[] = []
   glab(h.commands, {
@@ -173,4 +175,82 @@ it('writes GitLab\'s draft prefix once', () => {
   expect(draftTitle('[Draft] Fix', false)).toBe('Fix')
   expect(draftTitle('Fix', true)).toBe('Draft: Fix')
   expect(z.string().parse(draftTitle('Fix', false))).toBe('Fix')
+})
+
+it('scopes every tool to the ticket\'s companion repository and refuses its other repositories\' threads', async () => {
+  const deployment = testMultiRepoDeployment()
+  const h = setup({ execution: execution('fix-web', { repoId: 'web' }),
+    channels: [{ source: 'gitlab', thread: 'gitlab:web:issue:5', address: { kind: 'issue', iid: '5', repo: 'web', project: 'acme/web' } }],
+    follows: [{ thread: 'gitlab:web:mr:7', own: true }, { thread: 'gitlab:web:mr:8', own: false }, { thread: 'gitlab:mr:9', own: true }] }, { deployment })
+  const calls = glab(h.commands, {
+    '43 ': { default_branch: 'main' },
+    '43 issues/5/notes': (flags: string[]) => flags.includes('POST') ? { id: 77 } : [],
+    '43 merge_requests': (flags: string[]) => flags.includes('POST') ? agentWebMr(15, 'agent/fix-web') : [],
+    '43 merge_requests/8': (flags: string[]) => flags.includes('POST') ? {} : agentWebMr(8, 'agent/fix-web', { description: 'Now with tests.' }),
+    '43 merge_requests/7': (flags: string[]) => flags.includes('PUT') ? agentWebMr(7, 'agent/fix-web', { state: 'closed' }) : agentWebMr(7, 'agent/fix-web'),
+    '43 merge_requests/7/notes': (flags: string[]) => flags.includes('POST') ? { id: 90 } : [],
+    '43 members/all': [{ id: 5, username: 'dana' }],
+    '43 jobs/1': { id: 1, ref: 'agent/fix-web' },
+    '43 jobs/1/retry': { id: 101, status: 'pending' },
+  })
+  // Main repository threads are outside the web ticket's scope: #3 is not listed and !9 is not followed.
+  await expect(h.run('gitlab_reply', { kind: 'issue', iid: 3, text: 'hi' }))
+    .rejects.toThrow('#3 is not one of this ticket\'s GitLab threads; this ticket\'s GitLab threads are !7, !8, #5')
+  await expect(h.run('gitlab_reply', { kind: 'issue', iid: 9, text: 'hi' })).rejects.toThrow('#9 is not one of')
+  await expect(h.run('gitlab_mr_close', { iid: 8, note: 'x' })).rejects.toThrow('!8 is not an MR this ticket opened')
+  expect(calls.calls).toEqual([])
+  // A reply on the web Issue goes to acme/web (project 43) and its page is on acme/web.
+  expect(await h.run('gitlab_reply', { kind: 'issue', iid: 5, text: 'hi' })).toEqual({ note_id: 77, url: `${WEB_REPO}/-/issues/5#note_77`, reused: false })
+  // The MR is opened in the ticket's repository, from the ticket's branch, and the already-open lookup checks project 43.
+  expect(await h.run('gitlab_mr_create', { source_branch: 'agent/fix-web', title: 'Fix', description: 'Fixes the margin.', draft: true }))
+    .toEqual({ mr_number: 15, url: `${WEB_REPO}/-/merge_requests/15`, reused: false })
+  const create = calls.calls.filter(call => call.path === 'merge_requests' || call.path === '')
+  expect(create.every(call => call.project === 43)).toBe(true)
+  expect(create.at(-1)!.flags).toEqual(expect.arrayContaining(['source_branch=agent/fix-web', 'target_branch=main', 'title=Draft: Fix']))
+  // Updating a followed web MR names reviewers from the web project and signs the description there.
+  expect(await h.run('gitlab_mr_update', { iid: 8, description: 'Now with tests.', reviewer_usernames: ['dana'] }))
+    .toEqual({ mr_number: 8, url: `${WEB_REPO}/-/merge_requests/8`, title: 'Fix the margin' })
+  expect(calls.calls.find(call => call.path.startsWith('members/all'))?.project).toBe(43)
+  const update = calls.calls.find(call => call.path === 'merge_requests/8' && call.flags.includes('PUT'))!
+  expect(update.project).toBe(43)
+  expect(update.flags.find(flag => flag.startsWith('description='))).toMatch(/^description=Now with tests\.\n\n(?:<sub>.*<\/sub>\n\n)?<!-- dsh-superagent:/s)
+  expect(update.flags).toEqual(expect.arrayContaining(['reviewer_ids=[5]']))
+  // Closing the web MR posts its note and closes it in project 43.
+  expect(await h.run('gitlab_mr_close', { iid: 7, note: 'Carried by !20.' })).toEqual({ mr_number: 7, state: 'closed', note_id: 90 })
+  // A job of the ticket's branch is retried in project 43.
+  expect(await h.run('gitlab_job_retry', { job_id: 1 })).toEqual({ job_id: 101, status: 'pending', url: null })
+  expect(calls.calls.every(call => call.project === 43)).toBe(true)
+  // The main repository's threads and project are never addressed.
+  expect(calls.calls.some(call => call.project === 42)).toBe(false)
+  h.store.close()
+})
+
+it('lets a context ticket reply in its own repository\'s discussions but refuses every other GitLab write', async () => {
+  const deployment = testMultiRepoDeployment()
+  const h = setup({ execution: execution('ctx-web', { repoId: 'web', role: 'context' }),
+    channels: [{ source: 'gitlab', thread: 'gitlab:web:issue:5', address: { kind: 'issue', iid: '5', repo: 'web', project: 'acme/web' } }],
+    follows: [{ thread: 'gitlab:web:mr:7', own: true }] }, { deployment })
+  const calls = glab(h.commands, { '43 issues/5/notes': (flags: string[]) => flags.includes('POST') ? { id: 71 } : [] })
+  expect(await h.run('gitlab_reply', { kind: 'issue', iid: 5, text: 'Read and reported to the change ticket.' }))
+    .toEqual({ note_id: 71, url: `${WEB_REPO}/-/issues/5#note_71`, reused: false })
+  await expect(h.run('gitlab_resolve', { mr_iid: 7, discussion_id: 'abcdef12', resolved: true })).rejects.toThrow('context only')
+  await expect(h.run('gitlab_mr_create', { source_branch: 'agent/ctx-web', title: 'Fix', description: 'Fixes.' })).rejects.toThrow('context only')
+  await expect(h.run('gitlab_mr_update', { iid: 7, title: 'Fix' })).rejects.toThrow('context only')
+  await expect(h.run('gitlab_mr_close', { iid: 7, note: 'done' })).rejects.toThrow('context only')
+  await expect(h.run('gitlab_upload', { path: 'a.png' })).rejects.toThrow('context only')
+  await expect(h.run('gitlab_job_retry', { job_id: 1 })).rejects.toThrow('context only')
+  // Only the reply touched GitLab: its notes lookup and its note in project 43.
+  expect(calls.calls.map(call => call.project)).toEqual([43, 43])
+  expect(calls.bare()).toEqual(['issues/5/notes', 'issues/5/notes'])
+  h.store.close()
+})
+
+it('keeps a primary ticket\'s scope to the primary repository even when it records a companion thread', async () => {
+  const h = setup({ follows: [{ thread: 'gitlab:mr:9', own: true }, { thread: 'gitlab:web:mr:7', own: true }] })
+  const calls = glab(h.commands, {})
+  await expect(h.run('gitlab_mr_close', { iid: 7, note: 'x' })).rejects.toThrow('!7 is not an MR this ticket opened')
+  await expect(h.run('gitlab_mr_update', { iid: 7, title: 'x' })).rejects.toThrow('!7 is not an MR this ticket follows')
+  await expect(h.run('gitlab_reply', { kind: 'issue', iid: 7, text: 'x' })).rejects.toThrow('#7 is not one of this ticket\'s GitLab threads')
+  expect(calls.calls).toEqual([])
+  h.store.close()
 })

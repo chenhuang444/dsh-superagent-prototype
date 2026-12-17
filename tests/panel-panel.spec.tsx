@@ -55,6 +55,14 @@ it('shows domain terms in the interface language only and lists both languages i
   expect([...dialog.querySelectorAll('th.dt-glossary-group')].map(cell => cell.textContent)).toEqual(['Roles', 'Source', 'Trigger', 'Eval',
     'Execution'])
   expect([...dialog.querySelectorAll('tr')].find(item => item.textContent?.startsWith('Main Session'))!.textContent).toContain('prompts call it the orchestrator')
+  const term = (name: string) => [...dialog.querySelectorAll('tr')].find(item => item.querySelector('td')?.textContent === name)!
+  expect([...term('Requirement group').querySelectorAll('td')].map(cell => cell.textContent)).toEqual(['Requirement group', '需求组',
+    'The Tickets of one request that spans several repositories: one Ticket per repository, the first primary and sending the group result'])
+  expect([...term('Repository').querySelectorAll('td')].map(cell => cell.textContent)).toEqual(['Repository', '仓库',
+    'A code repository a Ticket works in; each repository of a requirement group has one Ticket, the first being the primary repository'])
+  // A requirement group's repositories carry roles: change or reference only.
+  const roleRow = [...dialog.querySelectorAll('.dt-values div')].find(item => item.querySelector('dt')?.textContent === 'Repository')!
+  expect(roleRow.querySelector('dd')?.textContent).toBe('Change 改动 · Reference only 只读参考')
 })
 
 it('says dsh-superagent is not answering when its routes are gone, as while it restarts', async () => {

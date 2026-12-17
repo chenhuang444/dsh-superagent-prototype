@@ -125,6 +125,16 @@ export type SourceView = SettingsView['sources'][number]
 export type SourceStatusRow = ApiResponse<'GET sources'>[number]
 export type TicketRow = ApiResponse<'GET tickets'>['items'][number]
 export type TicketPageView = ApiResponse<'GET tickets/:id'>
+/** Repository a multi-repository Ticket works in; present only for a companion repository or a requirement group. */
+export type TicketRepoRef = NonNullable<TicketRow['repo']>
+/** Requirement group a Ticket row belongs to; `primary` marks the group's primary Ticket. */
+export type TicketGroupRef = NonNullable<TicketRow['group']>
+/** Requirement group on a Ticket's detail view, with its members in declaration order. */
+export type TicketGroupDetail = Extract<NonNullable<TicketPageView['group']>, { repos: readonly unknown[] }>
+/** One member of a requirement group on a Ticket's detail view, with its card state. */
+export type TicketGroupPeer = TicketGroupDetail['repos'][number]
+/** The repository and requirement-group fields a multi-repository Ticket page carries (absent on single-repository Tickets). */
+export type TicketDetailRepos = { repo?: TicketRepoRef; group?: TicketGroupDetail }
 export type ThreadRow = ApiResponse<'GET threads'>['items'][number]
 export type ThreadPageView = ApiResponse<'GET threads/:key'>
 export type TriggerRow = ThreadPageView['timeline'][number]

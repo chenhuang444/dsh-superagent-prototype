@@ -498,3 +498,24 @@ it('gives a worker the other messages of the request its ticket was accepted fro
   expect(page).toMatchObject({ batch: [{ trigger_id: other, read: `trigger/${other}` }] })
   expect(await h.runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `trigger/${other}` })).toMatchObject({ trigger_id: other })
 })
+
+it('accepts explicit repositories only when configured, and keeps a single-repository request a plain ticket with no group', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  // A worker outside a requirement group has no peer-messaging tool, and its card shows no repository or group fields.
+  expect(h.tools.get(sessionId)!.has('orchestrator_group_message')).toBe(false)
+  expect(await read(`ticket/${ticket.id}`)).not.toHaveProperty('repo_id')
+  const trigger = feishu('2', '@bot 改一下首页')
+  h.runtime.receive(trigger); await h.runtime.idle()
+  const accept = (repos: unknown) => h.route({ kind: 'accept', trigger_id: trigger.id, title: 'Home', worktree_name: 'fix-home', acknowledgement: '收到。', repos })
+  // Unknown repositories name the deployment's configured ones; unknown roles are refused by the field check, alone.
+  await expect(accept([{ repo_id: 'web' }])).rejects.toThrow('Unknown repository "web"; this deployment\'s repositories are main')
+  await expect(accept([{ repo_id: 'main', role: 'write' }])).rejects.toThrow(/^repos: /)
+  // An explicit single repository stays a single ticket, with no group or ticket ids in the answer, and its role becomes change.
+  const accepted = await accept([{ repo_id: 'main', role: 'context' }])
+  expect(accepted).not.toHaveProperty('group')
+  expect(accepted).not.toHaveProperty('ticket_ids')
+  const created = h.runtime.store.tickets.get((accepted.ticket as { ticket_id: string }).ticket_id)!
+  expect(created.execution).toMatchObject({ repoId: 'main', role: 'change' })
+  expect(h.runtime.store.groups.list()).toEqual([])
+  expect(accepted.ticket).not.toHaveProperty('repo_id')
+})

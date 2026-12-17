@@ -1,9 +1,17 @@
 /** Concurrency, retry, and validation tests for settings saves, pause toggling, and policy synchronization. */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { UserError } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { Setup } from '../src/app/setup.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
+import { policyHistory } from '../src/app/settings-history.ts'
+import { Store } from '../src/app/store.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import { SourceRegistry } from '../src/sources/registry.ts'
+import { gitlabKind } from '../src/sources/gitlab.ts'
 import { startRuntime, type Host } from './fixtures/host.ts'
 
 let h: Host | undefined
@@ -98,4 +106,25 @@ it('records nothing for a pause that changes nothing, refuses a sync while setup
   await expect(settings.sync('feishu')).rejects.toThrow(new UserError('nothingToSync', { source: 'feishu' }))
   vi.mocked(Setup.prototype.configured).mockRestore()
   expect(() => settings.block('source:x')).toThrow(new UserError('unknownBlock', { block: 'source:x' }))
+})
+
+
+it('lists companion repository additions, changes and removals as readable settings history entries', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'settings-history-'))
+  try {
+    const store = new Store(join(directory, 'orchestrator.sqlite'))
+    const sources = new SourceRegistry(() => store.settings())
+    sources.register(gitlabKind)
+    const config = (repos: unknown[]) => SettingsSchema.parse({ sources: { gitlab: { enabled: true,
+      config: { url: 'https://gitlab.example.com', project: 'acme/widgets', cli: '/bin/false', repos } } } })
+    const record = { source: 'panel' as const, block: 'source:gitlab' as const, policyVersion: '', policyChanged: false, notified: [] }
+    store.saveSettings(config([{ id: 'web', project: 'acme/web', description: 'Web app' }]), record)
+    store.saveSettings(config([{ id: 'web', project: 'acme/web', description: 'Web app and API' }, { id: 'proto', project: 'acme/proto' }]), record)
+    expect(policyHistory(store, sources, '').items[0]!.changes).toEqual([
+      { code: 'sourceRowsAdded', source: 'gitlab', field: 'repos', items: ['acme/proto'] },
+      { code: 'sourceRowsChanged', source: 'gitlab', field: 'repos', items: ['acme/web'] }])
+    store.saveSettings(config([{ id: 'proto', project: 'acme/proto' }]), record)
+    expect(policyHistory(store, sources, '').items[0]!.changes).toEqual([{ code: 'sourceRowsRemoved', source: 'gitlab', field: 'repos', items: ['acme/web'] }])
+    store.close()
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

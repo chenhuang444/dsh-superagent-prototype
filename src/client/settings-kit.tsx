@@ -211,6 +211,10 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
   // Summarize a row by its second column only when that column is free text (e.g., a display name), not a select option.
   const named = field.columns[1]?.type === 'text' ? field.columns[1] : undefined
   const rowName = (row: Row) => (named && row[named.key]) || labels[row[key.key] ?? ''] || row[key.key] || ''
+  const cards = field.layout === 'cards'
+  const removeButton = (index: number) => <Button variant="ghost" size="sm" icon={<Icon name="trash" />} aria-label={t('removeRow', {
+    name: labels[rows[index]?.[key.key] ?? ''] || rows[index]?.[key.key] || label })}
+    onClick={() => onChange(rows.filter((_, position) => position !== index))} />
   const cell = (row: Row, index: number, column: Column) => {
     const id = row[key.key] ?? '', change = (next: string) => set(index, { ...row, [column.key]: next })
     if (column === key && (savedKeys.has(id) || (!choose && labels[id]))) {
@@ -234,28 +238,80 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
       required={!column.optional} pattern={column.pattern} spellCheck={false} value={row[column.key] ?? ''}
         onChange={event => change(event.target.value)} />
   }
+  /**
+   * One field of a card-layout row: a visible label with an optional marker, the control, and its hint. A saved key column
+   * (one that identifies the row, such as a repository id) is read-only, as in the grid layout; multi-line columns and
+   * columns after the first two use the card's full width.
+   */
+  const cardCell = (row: Row, rowIndex: number, column: Column, columnIndex: number) => {
+    const inputId = `${field.key}-${rowIndex}-${column.key}`
+    const current = row[column.key] ?? '', change = (next: string) => set(rowIndex, { ...row, [column.key]: next })
+    const columnLabel = localized(t, column.label), hint = localized(t, column.hint)
+    const optional = column.type === 'text' && column.optional === true
+    const idValue = row[key.key] ?? ''
+    let control: ReactNode
+    if (column === key && (savedKeys.has(idValue) || (!choose && labels[idValue]))) {
+      control = <Input id={inputId} className="dt-mono dt-repo-readonly" readOnly aria-label={columnLabel} value={labels[idValue] ?? idValue} />
+    } else if (column === key && choose) {
+      control = <select id={inputId} className="dt-select" aria-label={choose} required value={idValue}
+        onChange={event => change(event.target.value)}>
+        <option value="" disabled>{choose}</option>
+        {choices(idValue).map(([option, name]) => <option key={option} value={option}>{name}</option>)}
+      </select>
+    } else if (column.type === 'select') {
+      control = <select id={inputId} className="dt-select" aria-label={columnLabel} value={current}
+        onChange={event => change(event.target.value)}>
+        {column.options.map(option => <option key={option.value} value={option.value}>{localized(t, option.label)}</option>)}
+      </select>
+    } else if (column.multiline) {
+      control = <textarea id={inputId} className="dt-textarea dt-mono" rows={2} required={!optional} maxLength={column.maxLength}
+        aria-label={columnLabel} placeholder={columnLabel} spellCheck={false} value={current}
+        onChange={event => change(event.target.value)} />
+    } else {
+      control = <Input id={inputId} className={optional ? undefined : 'dt-mono'} aria-label={columnLabel} placeholder={columnLabel}
+        required={!optional} pattern={column.pattern} spellCheck={false} value={current}
+        onChange={event => change(event.target.value)} />
+    }
+    const wide = column.type === 'text' && (column.multiline === true || columnIndex >= 2)
+    return <div key={column.key} className={wide ? 'dt-repo-field dt-repo-field-wide' : 'dt-repo-field'}>
+      <span className="dt-repo-label-row"><label className="dt-repo-label" htmlFor={inputId}>{columnLabel}</label>
+        {optional && <span className="dt-repo-optional">{t('optional')}</span>}</span>
+      {control}
+      {hint && <small className="dt-repo-hint">{hint}</small>}
+    </div>
+  }
+  const cardRow = (row: Row, index: number) => {
+    const title = field.rowLabel ? localized(t, field.rowLabel).replaceAll('{index}', String(index + 1))
+      : t('rowTitle', { index: index + 1 })
+    return <li key={index} className="dt-repo-card">
+      <div className="dt-repo-head"><span className="dt-repo-title">{title}</span>
+        <Button variant="ghost" size="sm" icon={<Icon name="trash" />} aria-label={t('removeRow', { name: rowName(row) || label })}
+          onClick={() => onChange(rows.filter((_, position) => position !== index))}>{t('removeItem')}</Button></div>
+      <div className="dt-repo-fields">{field.columns.map((column, columnIndex) => cardCell(row, index, column, columnIndex))}</div>
+    </li>
+  }
   return <div className="dt-field">
     <div className="dt-subhead">
-      <span className="dt-field-head">{label}{hint && <InfoTip text={hint} />}<span className="dt-count">{rows.length || ''}</span></span>
+      <span className="dt-field-head">{label}{hint && !cards && <InfoTip text={hint} />}<span className="dt-count">{rows.length || ''}</span></span>
       <span className="dt-subhead-actions">
         {key.type === 'text' && key.refresh && refreshLabels && <Button variant="ghost" size="sm" className={refresh.busy ? 'dt-btn-busy'
           : undefined} icon={<Icon name="refresh" />}
           disabled={refresh.busy} aria-busy={refresh.busy} onClick={() => { void refresh.run() }}>{localized(t, key.refresh)}</Button>}
         <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={() => { setOpen(true); onChange([...rows,
-          blank]) }}>{t('addRow')}</Button>
+          blank]) }}>{field.addLabel ? localized(t, field.addLabel) : t('addRow')}</Button>
       </span>
     </div>
+    {cards && hint && <small className="dt-repo-hint">{hint}</small>}
     {rows.length > ROWS_SHOWN && <button type="button" className="dt-textlink dt-rows-summary" aria-expanded={open}
       onClick={() => setOpen(!open)}>
       {open ? t('collapse') : rows.map(rowName).join(t('listSeparator'))}
     </button>}
-    {(rows.length <= ROWS_SHOWN || open) && <ul className="dt-rows"
-      style={{ ['--dt-columns' as string]: field.columns.length }}>{rows.map((row, index) => <li key={index} className="dt-rows-item">
-      {field.columns.map(column => cell(row, index, column))}
-      <Button variant="ghost" size="sm" icon={<Icon name="trash" />} aria-label={t('removeRow', { name: labels[row[key.key] ?? '']
-        || row[key.key] || label })}
-        onClick={() => onChange(rows.filter((_, position) => position !== index))} />
-    </li>)}</ul>}
+    {(rows.length <= ROWS_SHOWN || open) && <ul className={cards ? 'dt-rows dt-repo-list' : 'dt-rows'}
+      style={cards ? undefined : { ['--dt-columns' as string]: field.columns.length }}>
+      {cards ? rows.map((row, index) => cardRow(row, index))
+        : rows.map((row, index) => <li key={index} className="dt-rows-item">
+          {field.columns.map(column => cell(row, index, column))}{removeButton(index)}
+        </li>)}</ul>}
   </div>
 }
 export function SourceField({ field, value, saved, fact, onChange, labels, refreshLabels }: {
@@ -268,7 +324,8 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
   switch (field.type) {
     case 'switch': return <SwitchRow label={label} hint={hint} checked={value === true} onChange={onChange} />
     case 'select': return <Field label={label} hint={hint}>
-      <SegmentedControl className="dt-segmented dt-field-segmented" label={label} value={String(value ?? field.options[0]!.value)}
+      <SegmentedControl className={`dt-segmented dt-field-segmented${field.wide ? ' dt-field-segmented-wide' : ''}`} label={label}
+        value={String(value ?? field.options[0]!.value)}
         options={field.options.map(option => ({ value: option.value, label: localized(t, option.label) }))} onChange={onChange} />
     </Field>
     case 'number': return <Field label={label} hint={hint}>

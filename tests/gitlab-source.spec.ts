@@ -6,9 +6,9 @@ import { apply as applyGithub } from '../src/sources/github.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { testDeployment, testGitlab, testGitlabDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { markerOf } from '../src/sources/gitlab-identity.ts'
-import { agentMr, diffNote, discussion, execution, gitlabHost, glab, issue, mr, note, refused, ticket, type GitlabHost } from './fixtures/gitlab.ts'
+import { agentMr, agentWebMr, diffNote, discussion, execution, gitlabHost, glab, issue, mr, note, refused, ticket, WEB_REPO, webIssue, webMr, type GitlabHost } from './fixtures/gitlab.ts'
 
 // The payloads are of 2026-09-09; the rounds run the next day, within the polling horizon.
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-09-10T00:00:00Z') }) })
@@ -272,4 +272,211 @@ it('warns under dedicated of a token about to expire, on the address', () => {
   const soon = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
   expect(gitlabKind.facts!(testGitlabDeployment({ gitlab: testGitlab({ expiresAt: soon }) })).url).toMatchObject({ en: expect.stringContaining(`cli ${soon}`) })
   expect(gitlabKind.facts!(testGitlabDeployment({ gitlab: testGitlab({ expiresAt: '2099-01-01' }) }))).not.toHaveProperty('url')
+})
+
+describe('multiple repositories', () => {
+  const multi = testMultiRepoDeployment()
+  const multiHost = (config: Record<string, unknown> = {}) => gitlabHost(config, { deployment: multi })
+  /** Both lists of the given repositories read from `SINCE`, as after an earlier round. */
+  const startedRepos = (h: GitlabHost, repoIds: string[] = ['main', 'web']) => {
+    for (const repoId of repoIds) for (const stream of ['issues', 'merge_requests'] as const) {
+      if (repoId === 'main') h.store.set(KV.gitlab.stream(stream), { since: SINCE })
+      else h.store.set(KV.gitlab.repoStream(repoId, stream), { since: SINCE })
+    }
+  }
+
+  it('starts each repository\'s list cursors on its first round, so nothing older is read', async () => {
+    const h = multiHost()
+    const api = glab(h.commands, { issues: [issue(12, { description: '@agent-bot old' })], '43 issues': [webIssue(7, { description: '@agent-bot old' })] })
+    await pollRound(h.ctx)
+    expect(api.reads).toEqual([])
+    expect(h.store.get(KV.gitlab.stream('issues'))).toBeDefined()
+    expect(h.store.get(KV.gitlab.repoStream('web', 'issues'))).toBeDefined()
+    expect(h.store.get(KV.gitlab.repoStream('web', 'merge_requests'))).toBeDefined()
+    h.store.close()
+  })
+
+  it('polls every configured repository, keeping cursors, Threads, Triggers and projects apart', async () => {
+    const h = multiHost()
+    startedRepos(h)
+    const api = glab(h.commands, {
+      issues: [issue(12, { description: '@agent-bot main bug' })],
+      'issues/12/discussions': [],
+      '43 issues': [webIssue(7, { description: '@agent-bot web bug' })],
+      '43 issues/7/discussions': [],
+    })
+    await pollRound(h.ctx)
+    expect(taken(h).map(trigger => trigger.id)).toEqual([key('gitlab-issue', '12'), key('gitlab-issue', 'web:7')])
+    expect(taken(h)[1]).toMatchObject({ threads: [{ source: 'gitlab', id: 'web:issue:7' }], meta: { iid: 7, isMr: false, kind: 'issue', repoId: 'web' },
+      channel: { thread: 'gitlab:web:issue:7', address: { kind: 'issue', iid: '7', description: 'true', repo: 'web', project: 'acme/web' } } })
+    // Each request addresses its own repository's project; the primary's paths are unchanged.
+    expect(api.bare()).toEqual(['issues', 'issues/12/discussions', 'merge_requests', 'issues', 'issues/7/discussions', 'merge_requests'])
+    expect(api.calls.map(call => call.project)).toEqual([42, 42, 42, 43, 43, 43])
+    // Each repository has its own list and Thread cursors; the primary keeps its old keys.
+    expect(h.store.get(KV.gitlab.stream('issues'))).toBeDefined()
+    expect(h.store.get(KV.gitlab.repoStream('web', 'issues'))).toBeDefined()
+    expect(h.store.get(KV.gitlab.cursor('issue:12'))).toBeDefined()
+    expect(h.store.get(KV.gitlab.cursor('web:issue:7'))).toBeDefined()
+    expect(h.store.threads.get('gitlab:issue:12')!.meta).toMatchObject({ title: 'Login fails', label: '#12 Login fails' })
+    expect(h.store.threads.get('gitlab:web:issue:7')!.meta).toMatchObject({ title: 'Login fails', label: 'web#7 Login fails', repoId: 'web',
+      facts: { iid: { value: 'web#7' } } })
+    expect(h.board.all.gitlab).toMatchObject({ state: 'ready', detail: expect.stringContaining('2 updated Issues and merge requests in 2 repositories') })
+    h.store.close()
+  })
+
+  it('isolates a failing companion repository: the primary still reads and advances, and the round names the companion', async () => {
+    const h = multiHost()
+    startedRepos(h)
+    glab(h.commands, {
+      issues: [issue(12, { description: '@agent-bot main bug' })],
+      'issues/12/discussions': [],
+      '43 issues': refused(502, '502 Bad Gateway'),
+    })
+    await expect(pollRound(h.ctx)).rejects.toThrow('1 GitLab reads failed: web issues: Error: glab: 502 Bad Gateway (HTTP 502)')
+    expect(taken(h).map(trigger => trigger.id)).toEqual([key('gitlab-issue', '12')])
+    // The primary's cursor moved; the companion's stays where it was so the next round reads it again.
+    expect(Date.parse(h.store.get(KV.gitlab.stream('issues'))!.since)).toBeGreaterThan(Date.parse(SINCE))
+    expect(h.store.get(KV.gitlab.repoStream('web', 'issues'))).toEqual({ since: SINCE })
+    expect(h.store.get(KV.gitlab.cursor('issue:12'))).toBeDefined()
+    h.store.close()
+  })
+
+  it('records a deleted companion item as dropped, named with its repository, instead of failing the round', async () => {
+    const h = multiHost()
+    startedRepos(h)
+    glab(h.commands, { '43 issues': [webIssue(7, { description: '@agent-bot web bug' })], '43 issues/7/discussions': refused(404, '404 Not Found') })
+    await pollRound(h.ctx)
+    expect(h.board.all.gitlab).toMatchObject({ state: 'ready', detail: expect.stringContaining('gone from GitLab: web#7') })
+    // The Thread's own cursor did not move (its notes were not read), while the list cursor moved past the gone item.
+    expect(h.store.get(KV.gitlab.cursor('web:issue:7'))).toBeUndefined()
+    expect(Date.parse(h.store.get(KV.gitlab.repoStream('web', 'issues'))!.since)).toBeGreaterThan(Date.parse(SINCE))
+    h.store.close()
+  })
+
+  it('polls a subscribed companion Thread for its notes, scoping every read to that repository', async () => {
+    const h = multiHost()
+    const now = new Date().toISOString()
+    h.store.threads.save({ key: 'gitlab:web:issue:7', ref: { source: 'gitlab', id: 'web:issue:7' }, createdAt: SINCE, lastAt: now,
+      subscriptions: ['t1'], correlated: [], pending: [], meta: {} })
+    // A primary Issue with the same iid is a different Thread and is never read for this subscription.
+    const api = glab(h.commands, {
+      '43 issues/7': webIssue(7),
+      '43 issues/7/discussions': [discussion('abcdef12', [note(1, 'alice', '@agent-bot please fix')])],
+      'issues/7': refused(404, '404 Not Found'),
+    })
+    await pollThreads(h.ctx)
+    expect(taken(h).map(trigger => [trigger.id, trigger.threads[0]!.id, trigger.channel!.address])).toEqual([
+      [key('gitlab-note', 'web:issue:7', '1'), 'web:issue:7',
+        { kind: 'issue', iid: '7', discussion: 'abcdef12', url: `${WEB_REPO}/-/issues/7#note_1`, note: '1', repo: 'web', project: 'acme/web' }]])
+    expect(api.calls.every(call => call.project === 43)).toBe(true)
+    expect(h.store.get(KV.gitlab.cursor('web:issue:7'))).toBeDefined()
+    expect(h.store.threads.get('gitlab:web:issue:7')!.meta).toMatchObject({ title: 'Login fails', label: 'web#7 Login fails', repoId: 'web' })
+    h.store.close()
+  })
+
+  it('fails a subscribed Thread that names an unknown repository on its Thread only', async () => {
+    const h = multiHost()
+    startedRepos(h)
+    glab(h.commands, {})
+    const now = new Date().toISOString()
+    h.store.threads.save({ key: 'gitlab:ghost:mr:1', ref: { source: 'gitlab', id: 'ghost:mr:1' }, createdAt: now, lastAt: now,
+      subscriptions: ['t'], correlated: [], pending: [], meta: {} })
+    await expect(pollRound(h.ctx)).rejects.toThrow('1 GitLab reads failed: ghost!1: Error: Unknown repository "ghost"; this deployment\'s repositories are main, web')
+    expect(h.store.threads.get('gitlab:ghost:mr:1')!.meta.pollError).toContain('Unknown repository "ghost"')
+    h.store.close()
+  })
+
+  it('polls a ticket\'s companion MR and its pipeline in the companion project, keeping CI state and Triggers per repository', async () => {
+    const h = multiHost()
+    h.store.tickets.save(ticket('t1', { execution: execution('fix-web', { repoId: 'web' }), follows: [{ thread: 'gitlab:web:mr:9', own: true }] }))
+    h.store.threads.save({ key: 'gitlab:web:mr:9', ref: { source: 'gitlab', id: 'web:mr:9' }, createdAt: SINCE, lastAt: new Date().toISOString(),
+      subscriptions: ['t1'], correlated: [], pending: [], meta: {} })
+    let status = 'running'
+    const api = glab(h.commands, {
+      '43 merge_requests/9': agentWebMr(9, 'agent/fix-web', { head_pipeline: { id: 90, sha: 'abc1234def', status: 'running' } }),
+      '43 pipelines/90/jobs': () => [{ name: 'unit', status }],
+      '43 merge_requests/9/discussions': [discussion('a1111111', [note(1, 'agent-bot', 'mine'), note(2, 'bob', 'no mention')], true)],
+    })
+    await pollRound(h.ctx)
+    expect(taken(h).map(trigger => [trigger.actor.id, trigger.text])).toEqual([['bob', 'no mention']])
+    expect(h.store.get(KV.gitlab.cursor('web:mr:9'))).toBeDefined()
+    expect(api.calls.every(call => call.project === 43)).toBe(true)
+    expect(api.bare().filter(path => path === 'merge_requests/9')).toEqual(['merge_requests/9'])
+    expect(h.store.threads.get('gitlab:web:mr:9')!.meta.facts).toMatchObject({ ci: { label: { en: 'CI running' } } })
+    expect(h.store.get(KV.gitlab.repoCi('web', 9))).toBeDefined()
+    expect(h.store.get(KV.gitlab.ci(9))).toBeUndefined()
+    status = 'failed'
+    await pollRound(h.ctx)
+    expect(taken(h).at(-1)).toMatchObject({ id: key('gitlab-ci', 'web:mr:9', '1'), human: false, threads: [{ source: 'gitlab', id: 'web:mr:9' }],
+      channel: { thread: 'gitlab:web:mr:9', address: { kind: 'mr', iid: '9', repo: 'web', project: 'acme/web' } },
+      meta: { ci: true, iid: 9, isMr: true, repoId: 'web', revision: 1 },
+      text: 'CI failed 1/1 on MR web!9 at abc1234: unit\nRead gitlab/web/merge_requests/9/pipelines for every check.' })
+    expect(h.store.get(KV.gitlab.repoCi('web', 9))).toMatchObject({ revision: 1 })
+    h.store.close()
+  })
+
+  it('watches each repository\'s default branch pipeline separately, keeping the primary\'s state and Trigger forms', async () => {
+    const h = multiHost({ observeCi: true })
+    startedRepos(h)
+    let mainJobs = [{ name: 'unit', status: 'failed' }]
+    let webJobs = [{ name: 'web-e2e', status: 'failed' }]
+    const api = glab(h.commands, {
+      '': { default_branch: 'main' },
+      '43 ': { default_branch: 'main' },
+      pipelines: [{ id: 9, sha: 'abc1234def' }],
+      '43 pipelines': [{ id: 90, sha: 'def5678abc' }],
+      'pipelines/9/jobs': () => mainJobs,
+      '43 pipelines/90/jobs': () => webJobs,
+    })
+    // The first look is each repository's baseline, so neither failure is reported.
+    await pollRound(h.ctx)
+    expect(taken(h)).toEqual([])
+    mainJobs = [{ name: 'unit', status: 'success' }]
+    await pollRound(h.ctx)
+    expect(taken(h)).toEqual([expect.objectContaining({ id: key('gitlab-ci', 'branch:main', '1'), threads: [{ source: 'gitlab', id: 'ci:main' }],
+      url: 'https://gitlab.example.com/acme/widgets/-/pipelines/9', text: expect.stringMatching(/^CI passed 1\/1 on main at abc1234/) })])
+    webJobs = [{ name: 'web-e2e', status: 'success' }]
+    await pollRound(h.ctx)
+    const last = taken(h).at(-1)!
+    expect(last).toMatchObject({ id: key('gitlab-ci', 'branch:web:main', '1'), threads: [{ source: 'gitlab', id: 'ci:web:main' }],
+      url: 'https://gitlab.example.com/acme/web/-/pipelines/90',
+      text: 'CI passed 1/1 on web:main at def5678\nRead gitlab/web/commits/def5678abc/pipelines for every check.',
+      meta: { ci: true, branch: 'main', revision: 1, repoId: 'web' } })
+    expect(last).not.toHaveProperty('channel')
+    expect(h.store.get(KV.gitlab.branchCi)).toMatchObject({ branch: 'main', failures: [], revision: 1 })
+    expect(h.store.get(KV.gitlab.repoBranchCi('web'))).toMatchObject({ branch: 'main', failures: [], revision: 1 })
+    expect(h.store.threads.get('gitlab:ci:web:main')!.meta).toMatchObject({ label: 'CI on web:main' })
+    expect(api.calls.every(call => call.project === 42 || call.project === 43)).toBe(true)
+    h.store.close()
+  })
+
+  it('treats the person\'s companion MR on a web ticket\'s branch as the agent\'s and guards it in that project', async () => {
+    const personal = testMultiRepoDeployment({ gitlab: testGitlab({ identity: 'personal', login: 'alice', workerCli: '/bin/false' }) })
+    const h = gitlabHost({ observeMergeRequests: true }, { deployment: personal })
+    startedRepos(h)
+    h.store.tickets.save(ticket('t1', { execution: execution('fix-web', { repoId: 'web' }) }))
+    const opened = webMr(30, { author: { id: 1, username: 'alice' }, source_branch: 'agent/fix-web', description: 'pushed with -o' })
+    const api = glab(h.commands, { '43 merge_requests': [opened], '43 merge_requests/30': (flags: string[]) => flags.includes('PUT') ? {} : opened })
+    await pollRound(h.ctx)
+    expect(taken(h).map(trigger => trigger.id)).not.toContain(key('gitlab-mr', 'web:30'))
+    expect(api.calls.filter(call => call.path.startsWith('merge_requests/30')).every(call => call.project === 43)).toBe(true)
+    expect(api.calls.some(call => call.path === 'merge_requests/30' && call.flags.includes('PUT'))).toBe(true)
+    expect(h.store.tickets.get('t1')!.follows).toEqual([{ thread: 'gitlab:web:mr:30', own: true }])
+    h.store.close()
+  })
+})
+
+it('does not poll followed MRs or pipelines recorded on a context ticket', async () => {
+  const h = gitlabHost({}, { deployment: testMultiRepoDeployment() })
+  for (const stream of ['issues', 'merge_requests'] as const) {
+    h.store.set(KV.gitlab.stream(stream), { since: SINCE })
+    h.store.set(KV.gitlab.repoStream('web', stream), { since: SINCE })
+  }
+  h.store.tickets.save(ticket('c1', { execution: execution('ctx-web', { repoId: 'web', role: 'context' }), follows: [{ thread: 'gitlab:web:mr:9', own: true }] }))
+  const api = glab(h.commands, {})
+  await pollRound(h.ctx)
+  // Only the four list reads happen; the context ticket's followed MR and pipeline are never read.
+  expect(api.bare()).toEqual(['issues', 'merge_requests', 'issues', 'merge_requests'])
+  expect(h.store.get(KV.gitlab.cursor('web:mr:9'))).toBeUndefined()
+  h.store.close()
 })

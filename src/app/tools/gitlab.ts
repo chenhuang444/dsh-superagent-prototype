@@ -1,25 +1,28 @@
 /**
- * Executor tools of a GitLab deployment. Every write a worker makes on GitLab goes through the host's glab, on this ticket's own
- * Issues and MRs only: a note or discussion reply, a resolution, an MR opened, updated or closed, an upload, a job retried.
- * Each body carries the host's marker, and under `personal` its signature, so the agent's notes stay apart from a person's even
- * when both write with one account; a retried call finds what an earlier attempt posted by that marker.
+ * Executor tools of a GitLab deployment. Every write a worker makes on GitLab goes through the host's glab, in the ticket's
+ * own repository and on its own Issues and MRs only: a note or discussion reply, a resolution, an MR opened, updated or closed,
+ * an upload, a job retried. Each body carries the host's marker, and under `personal` its signature, so the agent's notes stay
+ * apart from a person's even when both write with one account; a retried call finds what an earlier attempt posted by that
+ * marker. A `context` ticket may reply in its repository's discussions but never changes anything there.
  */
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { z } from 'zod'
-import { key, liveTicket, type Ticket } from '../../core/index.ts'
-import { gitlabOf } from '../../deployment.ts'
+import { key, liveTicket, ticketRepoRole, type Ticket } from '../../core/index.ts'
+import { gitlabOf, repoForTicket, type RepoAccount } from '../../deployment.ts'
 import { CliError, type Commands } from '../../infra/commands.ts'
 import { sameName } from '../../infra/text.ts'
 import { ticketBranch } from '../../sources/github-pull.ts'
 import { markerOf, signedBody } from '../../sources/gitlab-identity.ts'
-import { gitlabPage, SOURCE } from '../../sources/gitlab-trigger.ts'
+import { gitlabPage, parseThreadId, SOURCE } from '../../sources/gitlab-trigger.ts'
 import type { SourceContext } from '../../sources/host.ts'
 import { tool, type Tool } from './tool.ts'
 
-/** The Issues and MRs a ticket may write to: its own, never one it follows only for context. */
+/** The Issues and MRs a ticket may write to: its own, in its repository, never one it follows only for context. */
 interface Scope {
   ticket: Ticket
+  /** The repository this ticket works in; every GitLab call of its tools addresses it. */
+  repo: RepoAccount
   issues: Set<number>
   mrs: Set<number>
   /** The MRs it follows, such as its source MR and the MRs it opened. */
@@ -27,40 +30,49 @@ interface Scope {
   /** The MRs it opened. */
   own: Set<number>
 }
-const THREAD = /^gitlab:(issue|mr):([1-9]\d*)$/
 const IID = /^[1-9]\d*$/
 const DISCUSSION = /^[0-9a-f]{8,64}$/i
 const name = (isMr: boolean, iid: number): string => `${isMr ? '!' : '#'}${iid}`
+/** The repository, kind and iid of a GitLab Thread key (`gitlab:mr:9`, `gitlab:web:mr:7`), or undefined for another key. */
+const threadOf = (thread: string): { repoId: string; isMr: boolean; iid: number } | undefined =>
+  thread.startsWith(`${SOURCE}:`) ? parseThreadId(thread.slice(SOURCE.length + 1)) : undefined
 
 /**
- * The ticket's GitLab Issues and MRs: those of its channels and of the trigger that started it, and the Threads it follows
- * other than for context.
+ * The ticket's GitLab Issues and MRs in its repository: those of its channels and of the trigger that started it, and the
+ * Threads it follows other than for context. Threads of other repositories are never in scope.
  * @throws Error when the ticket has ended.
  */
 function scopeOf(ctx: SourceContext, ticketId: string): Scope {
   const ticket = ctx.tickets.get(ticketId)
   if (!ticket || !liveTicket(ticket)) throw new Error('Ticket ended; do not write to GitLab for it')
-  const scope: Scope = { ticket, issues: new Set(), mrs: new Set(), followed: new Set(), own: new Set() }
-  const add = (kind: string | undefined, iid: number) => {
-    if (kind === 'mr') scope.mrs.add(iid)
-    else if (kind === 'issue') scope.issues.add(iid)
+  const repo = repoForTicket(ctx.deployment, ticket)
+  const scope: Scope = { ticket, repo, issues: new Set(), mrs: new Set(), followed: new Set(), own: new Set() }
+  const add = (isMr: boolean, iid: number) => {
+    if (isMr) scope.mrs.add(iid)
+    else scope.issues.add(iid)
   }
   for (const channel of ticket.channels) {
-    if (channel.source === SOURCE && IID.test(channel.address.iid ?? '')) add(channel.address.kind, Number(channel.address.iid))
+    if (channel.source !== SOURCE || !IID.test(channel.address.iid ?? '') || (channel.address.repo ?? 'main') !== repo.id) continue
+    add(channel.address.kind === 'mr', Number(channel.address.iid))
   }
   const origin = ctx.triggers.get(ticket.origin.triggerId)
   for (const ref of origin?.source === SOURCE ? origin.threads : []) {
-    const match = THREAD.exec(`${ref.source}:${ref.id}`)
-    if (match) add(match[1], Number(match[2]))
+    const parsed = threadOf(`${ref.source}:${ref.id}`)
+    if (parsed && parsed.repoId === repo.id) add(parsed.isMr, parsed.iid)
   }
   for (const follow of ticket.follows ?? []) {
-    const match = THREAD.exec(follow.thread)
-    if (!match || ctx.threads.get(follow.thread)?.context?.includes(ticketId)) continue
-    const iid = Number(match[2])
-    add(match[1], iid)
-    if (match[1] === 'mr') { scope.followed.add(iid); if (follow.own) scope.own.add(iid) }
+    const parsed = threadOf(follow.thread)
+    if (!parsed || parsed.repoId !== repo.id || ctx.threads.get(follow.thread)?.context?.includes(ticketId)) continue
+    add(parsed.isMr, parsed.iid)
+    if (parsed.isMr) { scope.followed.add(parsed.iid); if (follow.own) scope.own.add(parsed.iid) }
   }
   return scope
+}
+/** Refuses a write a `context` ticket may not make: it reads its repository for reference and changes nothing there. */
+function writable(scope: Scope, refusal: string): void {
+  if (ticketRepoRole(scope.ticket) === 'context') {
+    throw new Error(`This ticket's repository (${scope.repo.id}) is for context only, so it ${refusal}; a change ticket opens and updates the reviews`)
+  }
 }
 function refuse(scope: Scope, what: string): never {
   const names = [...[...scope.mrs].map(iid => name(true, iid)), ...[...scope.issues].map(iid => name(false, iid))]
@@ -110,13 +122,11 @@ const Branch = z.string().trim().min(1).max(255)
 
 /** The ticket's GitLab write tools; each call rereads the ticket, so a Thread bound later is in scope at once. */
 export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
-  const commandsOf = (signal: AbortSignal) => ctx.commands.withSignal(signal)
+  /** Commands scoped to the ticket's repository, with the call's signal. */
+  const commandsOf = (signal: AbortSignal, scope: Scope) => ctx.commands.withRepo(scope.repo.id).withSignal(signal)
   /** The marker id of one call: the same call made again names the same id, and finds what it posted. */
   const idOf = (toolName: string, args: unknown): string => key('gitlab-tool', ticketId, toolName, JSON.stringify(args))
-  const page = (isMr: boolean, iid: number): string => {
-    const { url } = gitlabOf(ctx.deployment)
-    return gitlabPage(url, ctx.deployment.repository, isMr, iid)
-  }
+  const page = (scope: Scope, isMr: boolean, iid: number): string => gitlabPage(gitlabOf(ctx.deployment).url, scope.repo.project, isMr, iid)
   return [
     tool({
       name: 'gitlab_reply',
@@ -135,8 +145,8 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
         const item = itemOf(scope, isMr, args.iid)
         const id = idOf('gitlab_reply', args)
         const gitlab = gitlabOf(ctx.deployment)
-        const note = await postNote(commandsOf(signal), gitlab.login, item, args.discussion_id, signedBody(gitlab, id, args.text), markerOf(id))
-        return { note_id: note.id, url: `${page(isMr, args.iid)}#note_${note.id}`, reused: note.reused }
+        const note = await postNote(commandsOf(signal, scope), gitlab.login, item, args.discussion_id, signedBody(gitlab, id, args.text), markerOf(id))
+        return { note_id: note.id, url: `${page(scope, isMr, args.iid)}#note_${note.id}`, reused: note.reused }
       },
     }),
     tool({
@@ -144,20 +154,22 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       description: 'Resolve, or unresolve, a discussion of one of this ticket\'s MRs, as the communication section says.',
       schema: z.object({ mr_iid: Iid, discussion_id: Discussion, resolved: z.boolean() }).strict(),
       execute: async (args, signal) => {
-        const item = itemOf(scopeOf(ctx, ticketId), true, args.mr_iid)
-        await commandsOf(signal).gitlab(z.unknown(), `${item}/discussions/${args.discussion_id}?resolved=${String(args.resolved)}`, '-X', 'PUT')
+        const scope = scopeOf(ctx, ticketId)
+        writable(scope, 'resolves no discussions')
+        const item = itemOf(scope, true, args.mr_iid)
+        await commandsOf(signal, scope).gitlab(z.unknown(), `${item}/discussions/${args.discussion_id}?resolved=${String(args.resolved)}`, '-X', 'PUT')
           .catch((error: unknown) => { if (missing(error)) throw new Error(`Discussion ${args.discussion_id} is not on !${args.mr_iid}`); throw error })
         return { mr_iid: args.mr_iid, discussion_id: args.discussion_id, resolved: args.resolved }
       },
     }),
     tool({
       name: 'gitlab_mr_create',
-      description: 'Open an MR in the deployment\'s project from this ticket\'s branch, which you pushed; its last path segment is '
+      description: 'Open an MR in this ticket\'s repository from this ticket\'s branch, which you pushed; its last path segment is '
         + 'DSH_SUPERAGENT_NAME. The host signs the description. When the branch already has an open MR of the account, returns it. '
         + 'Then report it with orchestrator_report mr_number.',
       schema: z.object({
         source_branch: Branch,
-        target_branch: Branch.optional().describe('The project\'s default branch when omitted.'),
+        target_branch: Branch.optional().describe('The repository\'s default branch when omitted.'),
         title: Text(255),
         description: Text(100_000).describe('Markdown, as the delivery requirements section says.'),
         draft: z.boolean().optional().describe('Open it as a draft.'),
@@ -165,15 +177,16 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       }).strict(),
       execute: async (args, signal) => {
         const scope = scopeOf(ctx, ticketId)
+        writable(scope, 'opens no merge requests')
         if (scope.ticket.mandate.answer) throw new Error('This ticket only answers a question and changes no code; it opens no MR')
         if (!ticketBranch(scope.ticket, args.source_branch)) {
           throw new Error(`An MR of this ticket comes from a branch whose last path segment is ${scope.ticket.execution?.name ?? 'the ticket\'s name'}`)
         }
-        const commands = commandsOf(signal)
+        const commands = commandsOf(signal, scope)
         const gitlab = gitlabOf(ctx.deployment)
         const open = await commands.gitlab(z.array(MrSchema),
           `merge_requests?state=opened&source_branch=${encodeURIComponent(args.source_branch)}&per_page=100`)
-        const existing = open.find(item => sameName(item.author?.username ?? '', gitlab.login) && item.source_project_id === gitlab.projectId)
+        const existing = open.find(item => sameName(item.author?.username ?? '', gitlab.login) && item.source_project_id === scope.repo.projectId)
         if (existing) return { mr_number: existing.iid, url: existing.web_url, reused: true }
         const target = args.target_branch ?? (await commands.gitlab(z.looseObject({ default_branch: z.string() }), '')).default_branch
         const id = idOf('gitlab_mr_create', { source_branch: args.source_branch })
@@ -199,8 +212,9 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       }).strict(),
       execute: async (args, signal) => {
         const scope = scopeOf(ctx, ticketId)
+        writable(scope, 'updates no merge requests')
         const item = followedMr(scope, args.iid)
-        const commands = commandsOf(signal)
+        const commands = commandsOf(signal, scope)
         const gitlab = gitlabOf(ctx.deployment)
         const flags: string[] = []
         const field = (name: string, value: string) => { flags.push('-f', `${name}=${value}`) }
@@ -236,9 +250,10 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       schema: z.object({ iid: Iid, note: Text(20_000).describe('Why it closes, such as the person\'s MR that carries this work.') }).strict(),
       execute: async (args, signal) => {
         const scope = scopeOf(ctx, ticketId)
+        writable(scope, 'closes no merge requests')
         if (!scope.own.has(args.iid)) refuse(scope, `!${args.iid} is not an MR this ticket opened`)
         const item = `merge_requests/${args.iid}`
-        const commands = commandsOf(signal)
+        const commands = commandsOf(signal, scope)
         const gitlab = gitlabOf(ctx.deployment)
         const id = idOf('gitlab_mr_close', args)
         const note = await postNote(commands, gitlab.login, item, undefined, signedBody(gitlab, id, args.note), markerOf(id))
@@ -248,18 +263,20 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
     }),
     tool({
       name: 'gitlab_upload',
-      description: 'Upload a file of this ticket\'s directory, such as a screenshot, to the project; returns the Markdown that shows it in '
-        + 'an MR description or a note.',
+      description: 'Upload a file of this ticket\'s directory, such as a screenshot, to this ticket\'s repository; returns the Markdown '
+        + 'that shows it in an MR description or a note.',
       schema: z.object({ path: z.string().trim().min(1).describe('A file inside the ticket directory, relative to it or absolute.') }).strict(),
       execute: async (args, signal) => {
-        const directory = scopeOf(ctx, ticketId).ticket.execution?.directory
+        const scope = scopeOf(ctx, ticketId)
+        writable(scope, 'uploads no files')
+        const directory = scope.ticket.execution?.directory
         if (!directory) throw new Error('This ticket has no directory yet')
         const root = await realpath(directory)
         const file = await realpath(resolve(root, args.path)).catch(() => { throw new Error(`${args.path} does not exist`) })
         const inside = relative(root, file)
         if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new Error('Only files inside the ticket directory can be uploaded')
         if (!(await stat(file)).isFile()) throw new Error(`${args.path} is not a file`)
-        const uploaded = await commandsOf(signal).gitlab(z.looseObject({ markdown: z.string(), url: z.string() }), 'uploads', '-X', 'POST',
+        const uploaded = await commandsOf(signal, scope).gitlab(z.looseObject({ markdown: z.string(), url: z.string() }), 'uploads', '-X', 'POST',
           '--form', `file=@${file}`)
         return { markdown: uploaded.markdown, url: uploaded.url }
       },
@@ -270,7 +287,8 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
       schema: z.object({ job_id: z.number().int().positive() }).strict(),
       execute: async (args, signal) => {
         const scope = scopeOf(ctx, ticketId)
-        const commands = commandsOf(signal)
+        writable(scope, 'retries no jobs')
+        const commands = commandsOf(signal, scope)
         const job = await commands.gitlab(z.looseObject({ id: z.number(), ref: z.string().nullish() }), `jobs/${args.job_id}`)
           .catch((error: unknown) => { if (missing(error)) throw new Error(`Job ${args.job_id} is not in the project`); throw error })
         const ref = job.ref ?? ''

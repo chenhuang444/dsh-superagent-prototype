@@ -24,6 +24,22 @@ export function ticketMark(t: T, ticket: TicketStage & Pick<TicketSummary, 'ende
 export const reportDot = (report: string | undefined): DotState => report === 'failed' ? 'error'
   : report === 'blocked' || report === 'waiting' ? 'warning' : report === 'ready' ? 'done' : 'ongoing'
 
+/** A peer Ticket's card state (`person/review`, `working`, `merged`, …) as a stage of a Ticket's own. */
+const CARD_STAGES: Record<string, TicketStage> = {
+  'person/delivery': { stage: 'person', action: 'delivery' }, 'person/answer': { stage: 'person', action: 'answer' },
+  'person/review': { stage: 'person', action: 'review' }, 'person/blocked': { stage: 'person', action: 'blocked' },
+  'person/failed': { stage: 'person', action: 'failed' }, working: { stage: 'working' }, 'working/queued': { stage: 'working', action: 'queued' },
+  idle: { stage: 'idle' },
+}
+/** Maps a card state of another Ticket in a requirement group to the same mark a Ticket row shows for its stage or outcome. */
+export function ticketStateMark(t: T, state: string): Mark {
+  const stage = CARD_STAGES[state]
+  if (stage) return ticketMark(t, { ...stage, ended: undefined })
+  const outcome = valueLabel(t, 'outcome', state)
+  return outcome === state ? { label: state, tone: 'neutral', dot: 'idle', icon: 'hash' }
+    : { label: outcome, tone: 'neutral', dot: 'idle', icon: 'stop' }
+}
+
 const THREAD_MARKS: Record<ThreadRow['stage'], Omit<Mark, 'label' | 'tone'> & { label: DshSuperagentKey }> = {
   error: { dot: 'error', icon: 'alert', label: 'threadPollFailed' },
   evaluating: { dot: 'ongoing', icon: 'running', label: 'threadEvaluating' },

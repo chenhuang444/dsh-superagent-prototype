@@ -111,7 +111,9 @@ export function stateView(runtime: HttpHost) {
     maxWorkers: settings.executor.maxWorkers },
     masterId: runtime.masterId, paused: settings.paused, health: runtime.health }
 }
-const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links() })
+const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links(),
+  // The catalog resolves companion repository URLs in search; while setup waits (or in a partial host) there is none.
+  repos: runtime.configured?.() ? runtime.deployment.repos : [] })
 const setupState = (runtime: HttpHost): SetupState => ({ deployment: runtime.configured() ? runtime.deployment : undefined,
   problem: runtime.setupProblem, feishuProblem: runtime.feishuProblem, meegoProblem: runtime.meegoProblem })
 export type StateView = ReturnType<typeof stateView>

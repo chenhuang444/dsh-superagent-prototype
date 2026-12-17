@@ -1,8 +1,8 @@
 /** SourceKind plugin contract: configuration schema, UI form fields, policy integration, channel adapter, and thread context reader. */
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { z } from 'zod'
-import type { OutboundMessage, ScopeResult, Trigger } from '../core/index.ts'
-import type { Deployment } from '../deployment.ts'
+import type { OutboundMessage, RepoRole, ScopeResult, Trigger } from '../core/index.ts'
+import type { Deployment, RepoAccount } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { SourceContext, SourceHost } from './host.ts'
 
@@ -10,19 +10,43 @@ export interface Localized { zh: string; en: string }
 /** `advanced` folds a rarely changed field (such as a polling tunable) behind the card's Advanced section. */
 interface FieldBase { key: string; label: Localized; hint?: Localized; advanced?: true }
 /**
+ * One column of a `rows` field: a text input, optionally multi-line and with a hint shown below it in card layout, or a
+ * select. `optional` marks a text column a person may leave empty; `maxLength` bounds it in the form.
+ */
+export type RowsColumn =
+  | { key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized
+    hint?: Localized; multiline?: true; maxLength?: number }
+  | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[]; hint?: Localized }
+/**
+ * A `rows` field edits a list of records keyed by its first column. `grid` (the default) fits short records in a compact
+ * row; `cards` gives each record a bordered card with a visible label and optional hint per field, and full-width inputs
+ * for multi-line text such as commands. `addLabel` and `rowLabel` may word the Add button and card titles.
+ */
+export type RowsFieldSpec = FieldBase & { type: 'rows'; columns: RowsColumn[]; layout?: 'grid' | 'cards'; addLabel?: Localized
+  rowLabel?: Localized }
+/**
  * Configuration field specification; `rows` edits a list of records keyed by its first column, `choose` picks from
- * resolved source labels, and `fact` displays a read-only value from `facts`.
+ * resolved source labels, `wide` lets a select's options use the full field width, and `fact` displays a read-only value
+ * from `facts`.
  */
 export type FieldSpec =
   | FieldBase & { type: 'switch' }
-  | FieldBase & { type: 'select'; options: { value: string; label: Localized }[] }
+  | FieldBase & { type: 'select'; options: { value: string; label: Localized }[]; wide?: true }
   | FieldBase & { type: 'number'; min: number; max: number }
   | FieldBase & { type: 'text'; pattern?: string; readonly?: boolean; choose?: Localized }
   | FieldBase & { type: 'fact'; settings?: 'deployment' }
-  | FieldBase & { type: 'rows'; columns: ({ key: string; label: Localized; type: 'text'; pattern?: string; optional?: boolean; choose?: Localized; refresh?: Localized } | { key: string; label: Localized; type: 'select'; options: { value: string; label: Localized }[] })[] }
+  | RowsFieldSpec
 
 export interface VariableSpec { key: string; description: Localized }
-export interface EnvironmentInput<C> { deployment: Deployment; config: C; trigger?: Trigger }
+export interface EnvironmentInput<C> {
+  deployment: Deployment
+  config: C
+  trigger?: Trigger
+  /** The repository of the ticket whose environment is computed; absent for a deployment-wide environment (the primary). */
+  repo?: RepoAccount
+  /** The ticket whose environment is computed: its repository and role, and its group when it belongs to one. */
+  ticket?: { repoId?: string; role?: RepoRole; groupId?: string }
+}
 export interface AdmissionRowView { id: string; label: Localized | string; note: Localized; cells: { listedUnaddressed: boolean; unlistedAddressed: boolean; unlistedUnaddressed: boolean } }
 /** Policy extension for a source kind, defining allowed senders, admission table rows, and optional external roster sync. */
 export interface SourcePolicyPart<P extends Record<string, unknown>> {
@@ -108,8 +132,12 @@ export interface SourceKind<C extends Record<string, unknown> = Record<string, u
   channel?: SourceChannel<C>
   /** Bounded context reader for assessments; assessments of a kind without `threadContext` read none. */
   threadContext?: ThreadContext<C>
-  /** Maps a search query to candidate Thread keys (such as `github:12`) and Trigger search terms (such as a Feishu `om_` ID). */
-  find?(query: string): { threads: string[]; terms: string[] }
+  /**
+   * Maps a search query to candidate Thread keys (such as `github:12`) and Trigger search terms (such as a Feishu `om_` ID).
+   * `repos` is the deployment's repository catalog when the caller has it, so a Source with several repositories can match a
+   * URL to the repository it belongs to instead of assuming the primary one.
+   */
+  find?(query: string, repos?: readonly RepoAccount[]): { threads: string[]; terms: string[] }
   /** What is wrong with `id` as one of this kind's Thread ids, with the right form, or undefined when it is one. */
   threadProblem?(id: string): string | undefined
   /** Returns the ID of the Trigger whose message this Trigger replies to, when derivable without a network read. */

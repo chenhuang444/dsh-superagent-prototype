@@ -8,6 +8,7 @@ import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
 import { SetupError } from './setup.ts'
+import { ticketRepoId, type Ticket } from './core/index.ts'
 import { FORGE_KINDS, type ForgeAccount, type ForgeKind } from './forge/types.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -60,8 +61,20 @@ export const MeegoCliSchema = z.object({
   profile: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,64}$/, 'letters, digits, _ . and -').default('superagent'),
 })
 /**
+ * A companion repository of the GitLab Source's `repos` list: its stable routing id, the project (`group/name`), what it
+ * holds for assessments choosing repositories, and optional prepare/cleanup commands that override the global ones.
+ */
+export const GitlabRepoConfigSchema = z.object({
+  id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a lowercase id of letters, digits and -, starting with a letter'),
+  project: z.string().trim().regex(/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/, 'group/name'),
+  description: z.string().trim().max(LIMITS.repoDescription).optional(),
+  prepare: z.string().max(LIMITS.prepareCommand).optional(),
+  cleanup: z.string().max(LIMITS.prepareCommand).optional(),
+})
+export type GitlabRepoConfig = z.infer<typeof GitlabRepoConfigSchema>
+/**
  * The GitLab Source's configuration that setup reads: the server's address (`https://host[:port]`, no path), the project
- * (`group/name`, subgroups allowed) and the agent's `glab`.
+ * (`group/name`, subgroups allowed), the agent's `glab`, and the companion repositories beyond the primary project.
  */
 export const GitlabAccountsSchema = z.object({
   url: z.string().trim().regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?)?$/, 'https://host[:port], without a path or trailing slash').default(''),
@@ -70,6 +83,7 @@ export const GitlabAccountsSchema = z.object({
   identity: z.enum(['dedicated', 'personal']).default('dedicated'),
   workerCli: z.string().trim().default(''),
   trigger: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, 'a word of letters, digits, _ and -').default('agent'),
+  repos: z.array(GitlabRepoConfigSchema).max(LIMITS.repos).default([]),
 })
 /**
  * Whose GitLab account the agent's glab holds: `dedicated`, an account of the agent's own (a bot, or a user made for it);
@@ -90,6 +104,11 @@ export interface Deployment extends Machine {
   account: ForgeAccount
   /** The repository or project the forge works on; the same as `account.repository`. */
   repository: string
+  /**
+   * Every repository this deployment works on, the primary `main` first; a GitHub deployment has only `main`. The primary
+   * repository is also `repository` and `account.repository`, which existing callers keep reading.
+   */
+  repos: RepoAccount[]
   /** The GitHub CLI and account, present only when the forge is GitHub. */
   github?: GithubAccount
   /** The GitLab server, project and account, present only when the forge is GitLab. */
@@ -97,6 +116,60 @@ export interface Deployment extends Machine {
   feishu?: FeishuBot
   /** The Feishu Project `meegle` and the profile the host signs in with, present when the Meego Source names one that exists. */
   meego?: MeegoCli
+}
+/**
+ * One repository of a deployment's catalog: how generic code addresses it (`id`), which forge and Source poll it, its
+ * canonical project path and numeric id on GitLab, its web address, and what assessments and prepare/cleanup commands read.
+ */
+export interface RepoAccount {
+  /** `main` for the primary repository, else the companion's configured id. */
+  id: string
+  /** The code host of the repository; currently the deployment's forge. */
+  forge: ForgeKind
+  /** The Source instance that polls the repository. */
+  source: string
+  /** Canonical project path (`group/name` on GitLab, `owner/name` on GitHub). */
+  project: string
+  /** The numeric id GitLab's API paths address the project by. */
+  projectId?: number
+  /** The repository's default branch, when setup learned it. */
+  defaultBranch?: string
+  /** The forge's web address, such as `https://github.com` or the GitLab server's URL. */
+  web: string
+  /** What the repository holds, for assessments choosing repositories. */
+  description?: string
+  /** A prepare command for this repository, overriding the global one when non-empty. */
+  prepare?: string
+  /** A cleanup command for this repository, overriding the global one when non-empty. */
+  cleanup?: string
+}
+/** The parts of a deployment a repository lookup reads: its repository catalog, or the primary account of a legacy record. */
+export type RepoCatalog = Pick<Deployment, 'repository'> & Partial<Pick<Deployment, 'account' | 'github' | 'gitlab' | 'repos'>>
+/** The `main` repository of a deployment; legacy callers without `repos` still get the primary account. */
+export function primaryRepo(deployment: RepoCatalog): RepoAccount {
+  const main = deployment.repos?.find(repo => repo.id === 'main')
+  if (main) return main
+  const kind = deployment.account?.kind ?? (deployment.gitlab ? 'gitlab' : 'github')
+  const web = deployment.account?.web ?? deployment.gitlab?.url ?? 'https://github.com'
+  return {
+    id: 'main', forge: kind, source: kind, project: deployment.repository,
+    ...deployment.gitlab ? { projectId: deployment.gitlab.projectId } : {}, web,
+  }
+}
+/**
+ * The repository of `deployment` named `repoId`, defaulting to `main`.
+ * @throws Error when the deployment has no such repository.
+ */
+export function repoOf(deployment: RepoCatalog, repoId = 'main'): RepoAccount {
+  if (repoId === 'main') return primaryRepo(deployment)
+  const found = deployment.repos?.find(repo => repo.id === repoId)
+  if (found) return found
+  const known = ['main', ...(deployment.repos ?? []).map(repo => repo.id)].filter((id, index, all) => all.indexOf(id) === index)
+  throw new Error(`Unknown repository ${JSON.stringify(repoId)}; this deployment's repositories are ${known.join(', ')}`)
+}
+/** The repository a ticket works in, by `ticketRepoId` (default `main`); throws for an unknown repository. */
+export function repoForTicket(deployment: RepoCatalog, ticket: Pick<Ticket, 'execution'>): RepoAccount {
+  return repoOf(deployment, ticketRepoId(ticket))
 }
 /** The host's `meegle` (absolute path) and its profile, kept apart from the profile the operator uses themselves, and the account it is signed in to. */
 export interface MeegoCli {
@@ -202,8 +275,10 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   const repository = access.name
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
   const noreply = `${agent.id}+${agent.login}@users.noreply.github.com`
-  return { ...machine, repository, github: { cli, login: agent.login, noreply },
-    account: { kind: 'github', login: agent.login, email: noreply, repository, web: 'https://github.com' } }
+  const web = 'https://github.com'
+  return { ...machine, repository, repos: [{ id: 'main', forge: 'github', source: 'github', project: repository, web }],
+    github: { cli, login: agent.login, noreply },
+    account: { kind: 'github', login: agent.login, email: noreply, repository, web } }
 }
 
 /** GitLab's Developer role, the lowest that may push branches. */
@@ -217,14 +292,46 @@ const GitlabProject = z.object({
   id: z.number().int().positive(), path_with_namespace: z.string().regex(/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/),
   default_branch: z.string().nullish(), permissions: z.object({ project_access: Access, group_access: Access }).nullish(),
 })
+/** The access level of a project, the higher of the account's project and group roles. */
+const accessOf = (project: { permissions?: { project_access?: { access_level: number } | null; group_access?: { access_level: number } | null } | null }): number =>
+  Math.max(project.permissions?.project_access?.access_level ?? 0, project.permissions?.group_access?.access_level ?? 0)
+/** The key under which two project paths name the same GitLab project: GitLab's paths compare without case. */
+const pathKey = (project: string): string => project.toLowerCase()
 /**
- * Verify the agent's glab account on the configured GitLab server and its Developer (push) access to the configured project.
+ * A catalog entry for a resolved GitLab project: the primary repository (`main`) or a companion from `repos`, with its
+ * configured description and overrides, keeping only non-empty ones so an empty value falls back to the global one.
+ */
+function gitlabRepo(id: string, project: string, access: GitlabProjectInfo, web: string, extra: GitlabRepoConfig = { id, project }): RepoAccount {
+  const description = extra.description?.trim(), prepare = extra.prepare, cleanup = extra.cleanup
+  return { id, forge: 'gitlab', source: 'gitlab', project, projectId: access.id, ...access.default_branch ? { defaultBranch: access.default_branch } : {}, web,
+    ...description ? { description } : {}, ...prepare?.trim() ? { prepare } : {}, ...cleanup?.trim() ? { cleanup } : {} }
+}
+type GitlabProjectInfo = z.infer<typeof GitlabProject>
+/**
+ * Companion ids that would collide with the primary repository (`main`), a default-branch CI Thread (`ci:…`) or the first
+ * path segment of a `gitlab/<repoId>/…` resource (`issues`, `merge_requests`, `commits`).
+ */
+export const RESERVED_REPO_IDS = ['main', 'ci', 'issues', 'merge_requests', 'commits'] as const
+/** Rejects reserved and repeated companion ids before any project is probed. */
+function checkCompanionIds(repos: readonly GitlabRepoConfig[]): void {
+  const ids = new Set<string>()
+  for (const repo of repos) {
+    if ((RESERVED_REPO_IDS as readonly string[]).includes(repo.id)) {
+      throw new SetupError('gitlabRepoReservedId', { repo: repo.id, reserved: RESERVED_REPO_IDS.join(', ') })
+    }
+    if (ids.has(repo.id)) throw new SetupError('gitlabRepoDuplicateId', { repo: repo.id })
+    ids.add(repo.id)
+  }
+}
+/**
+ * Verify the agent's glab account on the configured GitLab server and its Developer (push) access to the configured project
+ * and to each companion repository of the Source's `repos` list.
  * Every probe is `<cli> api --hostname <host> …`, so glab never falls back to another signed-in host. In personal mode it also
  * checks the worker's glab and both tokens (`resolveWorker`).
  */
 export async function resolveGitlab(machine: Machine, gitlab: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
   const accounts = GitlabAccountsSchema.parse(gitlab ?? {})
-  const { url, project } = accounts
+  const { url, project, repos: companions } = accounts
   if (!url) throw new SetupError('gitlabUrlUnset')
   if (!project) throw new SetupError('gitlabProjectUnset')
   if (!accounts.cli) throw new SetupError('gitlabCliUnset')
@@ -245,15 +352,39 @@ export async function resolveGitlab(machine: Machine, gitlab: unknown, probe: Pr
   }))
   if (!access) throw new SetupError('gitlabProjectUnreported', { project })
   const repository = access.path_with_namespace
-  const level = Math.max(access.permissions?.project_access?.access_level ?? 0, access.permissions?.group_access?.access_level ?? 0)
+  const level = accessOf(access)
   if (level < DEVELOPER) throw new SetupError('gitlabProjectReadOnly', { account: login, project: repository })
+  // Companion ids, then the configured paths, are checked before probing so an entry that can never resolve names itself.
+  checkCompanionIds(companions)
+  const configured = new Map<string, string>([[pathKey(project), 'main'], [pathKey(repository), 'main']])
+  for (const companion of companions) {
+    if (configured.has(pathKey(companion.project))) throw new SetupError('gitlabRepoDuplicateProject', { project: companion.project, repo: companion.id })
+    configured.set(pathKey(companion.project), companion.id)
+  }
+  // Canonical paths are compared as each companion resolves, so renamed projects that land on the primary or on another
+  // companion's canonical path are caught too.
+  const canonicalPaths = new Map<string, string>([[pathKey(repository), 'main']])
+  const extras: RepoAccount[] = []
+  for (const companion of companions) {
+    const info = parsed(GitlabProject, await api(`projects/${encodeURIComponent(companion.project)}`).catch((error: unknown) => {
+      throw new SetupError('gitlabRepoUnreadable', { account: login, project: companion.project, repo: companion.id, output: reason(error) })
+    }))
+    if (!info) throw new SetupError('gitlabRepoUnreported', { project: companion.project, repo: companion.id })
+    const canonical = info.path_with_namespace
+    const owner = canonicalPaths.get(pathKey(canonical))
+    if (owner && owner !== companion.id) throw new SetupError('gitlabRepoDuplicateProject', { project: canonical, repo: companion.id })
+    canonicalPaths.set(pathKey(canonical), companion.id)
+    if (accessOf(info) < DEVELOPER) throw new SetupError('gitlabRepoReadOnly', { account: login, project: canonical, repo: companion.id })
+    extras.push(gitlabRepo(companion.id, canonical, info, url, companion))
+  }
   const email = agent.commit_email || agent.email || `${agent.id}-${login}@users.noreply.${hostname}`
   const common = { cli, url, host, login, id: agent.id, email, projectId: access.id, trigger: accounts.trigger, accessLevel: level,
     ...agent.bot ? { bot: true } : {} }
   const resolved: GitlabAccount = accounts.identity === 'personal'
     ? { ...common, identity: 'personal', ...await resolveWorker(machine, accounts.workerCli, call, cli, { id: agent.id, login }, host, path) }
     : { ...common, identity: 'dedicated', ...await dedicatedExpiry(api) }
-  return { ...machine, repository, gitlab: resolved, account: { kind: 'gitlab', login, email, repository, web: url } }
+  const repos = [gitlabRepo('main', repository, access, url), ...extras]
+  return { ...machine, repository, repos, gitlab: resolved, account: { kind: 'gitlab', login, email, repository, web: url } }
 }
 /**
  * The day a dedicated account's token expires, which the panel warns about ahead of time; nothing when GitLab cannot report

@@ -1,17 +1,23 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { latestAssignment, latestReport, liveTicket, readUntil, runningAssignment, settled, threadKey, tierLabel, waitsForPerson } from './model.ts'
-import type { Assignment, ChannelRef, Evaluation, ExecutionTier, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
-  Trigger, TriggerDisposition } from './model.ts'
+import { groupOutcome, latestAssignment, latestReport, liveTicket, normalizeRepos, readUntil, runningAssignment, settled, threadKey, ticketRepoId,
+  tierLabel, waitsForPerson } from './model.ts'
+import type { Assignment, ChannelRef, Evaluation, ExecutionTier, Follow, Group, Mandate, PolicyEffect, RepoTarget, ThreadRef, Ticket, TicketEndBy,
+  TicketInput, TicketOutcome, Trigger, TriggerDisposition } from './model.ts'
 import type { AssessmentOutcome } from './ports.ts'
-import { EnginePart, type EngineOptions } from './part.ts'
+import { EnginePart, type EngineOptions, type PreparedTicketContext } from './part.ts'
 import type { Replies } from './replies.ts'
 import { canRetry } from './stage.ts'
 
 const sameChannel = (a: ChannelRef, b: ChannelRef): boolean => JSON.stringify(a) === JSON.stringify(b)
 /** Whether an Input is a message no person wrote, such as CI's, a bot's, or the main Session's note. */
 export const automatic = (input: TicketInput | undefined): boolean => input?.kind === 'note' || (input?.kind === 'trigger' && !input.human)
+/**
+ * Whether an automatic Input is held while its worker waits for a person. Peer messages and peer-ending events are facts
+ * from a teammate, not new authority, so they are delivered even while the worker waits for a person; they lift no hold.
+ */
+export const heldAutomatic = (input: TicketInput | undefined): boolean => automatic(input) && input?.kind !== 'peer'
 /**
  * Whether a ticket's worker read a Trigger Input before `until`, its latest report or turn end: its Session took the message
  * into a step before then. One delivered before reads were recorded counts as read once it reached the worker by then.
@@ -30,32 +36,81 @@ export class Tickets extends EnginePart {
   constructor(options: EngineOptions, private readonly replies: Replies) { super(options) }
 
   /**
-   * Create the ticket an accept decided, under `mandate`, with the Channels and Threads of the Eval's Triggers, its first
-   * Assignment, and the acknowledgement the accept carries, and queue its launch. Its origin is the admissible Trigger that
-   * gave the Eval its strength, or the Eval's last Trigger for an Eval recorded before `primary` existed.
+   * Create the ticket(s) an accept decided, under `mandate`, with the Channels and Threads of the Eval's Triggers, their first
+   * Assignments, and the acknowledgement the accept carries, and queue their launches. One repository creates one ticket
+   * (the historical path, unchanged). More than one creates a requirement group with one ticket per repository: the first
+   * (primary) ticket owns the source threads and acknowledgement, and the others follow those threads for context only.
+   * Its origin is the admissible Trigger that gave the Eval its strength, or the Eval's last Trigger for an Eval recorded
+   * before `primary` existed.
    */
-  create(id: string, decisionId: string, mandate: Mandate, evaluation: Pick<Evaluation, 'triggerIds' | 'primary'>,
+  create(id: string, decisionId: string, mandate: Mandate, evaluation: Pick<Evaluation, 'id' | 'triggerIds' | 'primary'>,
     outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, at: string): void {
     const { triggerIds } = evaluation
     // Fall back to the last trigger for Evals recorded before `primary` existed.
     const primary = this.repo.triggers.get(evaluation.primary ?? triggerIds.at(-1)!)
     const origin = { triggerId: primary?.id ?? triggerIds[0]!, triggerIds }
-    let ticket: Ticket = { id, title: outcome.title, decisionId, mandate, channels: [], assignments: [], inputs: [], undelivered: [],
-      createdAt: at, updatedAt: at, origin }
+    const channels: ChannelRef[] = []
     for (const triggerId of triggerIds) {
       const channel = this.repo.triggers.get(triggerId)?.channel
-      if (channel && !ticket.channels.some(item => sameChannel(item, channel))) ticket.channels.push(channel)
+      if (channel && !channels.some(item => sameChannel(item, channel))) channels.push(channel)
     }
-    ticket = this.options.prepareTicket?.(ticket, outcome) ?? ticket
-    const assignment = this.newAssignment(ticket)
-    this.repo.tickets.save(ticket)
-    for (const triggerId of triggerIds) for (const ref of this.repo.triggers.get(triggerId)?.threads ?? []) this.subscribe(id, ref)
-    // The acknowledgement names the tier the ticket's Executor took, so the person sees which model works on it.
+    const base = (ticketId: string, groupId?: string): Ticket => ({ id: ticketId, title: outcome.title, decisionId, mandate, channels: [...channels],
+      assignments: [], inputs: [], undelivered: [], createdAt: at, updatedAt: at, origin, ...(groupId ? { groupId } : {}) })
+    const repos = normalizeRepos(outcome.repos)
+    if (repos.length === 1) {
+      const repo: RepoTarget = { id: repos[0]!.id, role: 'change' }
+      let ticket = base(id)
+      ticket = this.options.prepareTicket?.(ticket, outcome, { repo, primary: true }) ?? ticket
+      const assignment = this.newAssignment(ticket)
+      this.repo.tickets.save(ticket)
+      for (const triggerId of triggerIds) for (const ref of this.repo.triggers.get(triggerId)?.threads ?? []) this.subscribe(ticket.id, ref)
+      this.acknowledge(ticket, primary, outcome)
+      this.options.executor.start(this.require(ticket.id), assignment)
+      this.emit('ticket.created', { ticketId: ticket.id, decisionId, strength: mandate.strength })
+      return
+    }
+    // More than one repository: a requirement group, one ticket per repository in declaration order.
+    const groupId = key('group', evaluation.id)
+    const ticketIds = repos.map(repo => key('ticket', evaluation.id, repo.id))
+    const built: Group = { id: groupId, name: `${outcome.name ?? 'group'}-${groupId.slice(0, 12)}`, directory: '',
+      repos: repos.map((repo, index) => ({ ticketId: ticketIds[index]!, repoId: repo.id, role: repo.role })), origin, createdAt: at, updatedAt: at }
+    const preparedGroup = this.options.prepareGroup?.(built, outcome) ?? built
+    const group: Group = { ...preparedGroup, id: groupId, repos: built.repos, origin, createdAt: at }
+    const prepared: { ticket: Ticket; assignment: Assignment; repo: RepoTarget; primary: boolean }[] = []
+    repos.forEach((repo, index) => {
+      const ticketId = ticketIds[index]!
+      const primaryTicket = index === 0
+      const context: PreparedTicketContext = { group, repo, primary: primaryTicket }
+      let ticket = base(ticketId, groupId)
+      ticket = this.options.prepareTicket?.(ticket, outcome, context) ?? ticket
+      if (ticket.id !== ticketId || ticket.groupId !== groupId) ticket = { ...ticket, id: ticketId, groupId }
+      // Even without a preparation callback, a group ticket names its repository and role so cards and tools can scope it.
+      const execution = ticket.execution
+        ? { ...ticket.execution, repoId: ticket.execution.repoId ?? repo.id, role: ticket.execution.role ?? repo.role }
+        : { name: '', directory: '', assignment: '', repoId: repo.id, role: repo.role }
+      ticket = { ...ticket, execution }
+      prepared.push({ ticket, assignment: this.newAssignment(ticket), repo, primary: primaryTicket })
+    })
+    this.repo.groups.save(group)
+    for (const { ticket } of prepared) this.repo.tickets.save(ticket)
+    for (const { ticket } of prepared) {
+      for (const triggerId of triggerIds) for (const ref of this.repo.triggers.get(triggerId)?.threads ?? []) {
+        if (ticket.id === prepared[0]!.ticket.id) this.subscribe(ticket.id, ref)
+        else this.subscribeAsContext(ticket.id, ref)
+      }
+    }
+    this.acknowledge(prepared[0]!.ticket, primary, outcome)
+    for (const { ticket, assignment } of prepared) {
+      this.options.executor.start(this.require(ticket.id), assignment)
+      this.emit('ticket.created', { ticketId: ticket.id, decisionId, strength: mandate.strength })
+    }
+    this.emit('group.created', { groupId, ticketIds })
+  }
+  /** Queue the accept's acknowledgement for a ticket, naming the tier its Executor took, so the person sees which model works on it. */
+  private acknowledge(ticket: Ticket, trigger: Trigger | undefined, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): void {
     const tier = ticket.execution?.tier
     const acknowledgement = outcome.acknowledgement && tier ? `${outcome.acknowledgement} [${tierLabel(tier)}]` : outcome.acknowledgement
-    if (acknowledgement && primary) this.replies.acknowledgeAccepted(id, primary, acknowledgement)
-    this.options.executor.start(this.require(id), assignment)
-    this.emit('ticket.created', { ticketId: id, decisionId, strength: mandate.strength })
+    if (acknowledgement && trigger) this.replies.acknowledgeAccepted(ticket.id, trigger, acknowledgement)
   }
   /**
    * Subscribes an open ticket to `thread` and records it in `ticket.follows` (`own` when opened by the ticket).
@@ -237,8 +292,8 @@ export class Tickets extends EnginePart {
   addInput(ticket: Ticket, input: TicketInput): void {
     if (ticket.inputs.some(existing => existing.id === input.id)) return
     ticket.inputs.push(input); ticket.updatedAt = this.now()
-    // Hold back automated inputs while the worker is waiting on a person.
-    const held = liveTicket(ticket) && automatic(input) && waitsForPerson(ticket)
+    // Hold back automated inputs while the worker is waiting on a person; peer facts still reach a waiting teammate.
+    const held = liveTicket(ticket) && heldAutomatic(input) && waitsForPerson(ticket)
     if (!held) ticket.undelivered.push(input.id)
     this.repo.tickets.save(ticket)
     if (!liveTicket(ticket) || held) return
@@ -263,6 +318,7 @@ export class Tickets extends EnginePart {
     if (first?.kind !== 'trigger') return
     const at = this.now()
     delete ticket.ended; ticket.updatedAt = at
+    this.reopenGroup(ticket.groupId)
     const assignment = this.newAssignment(ticket)
     // Prepend the resumed marker so it is delivered ahead of the waiting messages.
     const resumed: TicketInput = { id: key('input', ticket.id, 'resumed', first.triggerId), kind: 'resumed', triggerId: first.triggerId, at }
@@ -270,6 +326,33 @@ export class Tickets extends EnginePart {
     this.repo.tickets.save(ticket)
     this.options.executor.start(ticket, assignment)
     this.emit('ticket.resumed', { ticketId, triggerId: first.triggerId })
+  }
+  /** Reopen a requirement group when a person resumes one of its ended tickets, so it can end again later. */
+  private reopenGroup(groupId: string | undefined): void {
+    const group = groupId ? this.repo.groups.get(groupId) : undefined
+    if (!group?.ended) return
+    delete group.ended
+    group.updatedAt = this.now()
+    this.repo.groups.save(group)
+  }
+  /**
+   * Send a peer message from one ticket of a requirement group to another live ticket of the same group, as a persistent
+   * Input that wakes its worker. A peer message is teammate data, never new authority; it cannot resume an ended ticket.
+   * @returns the target ticket and the queued Input.
+   * @throws UserError when either ticket is unknown, the sender has no group, the target is outside it or ended, or the target is the sender.
+   */
+  messagePeer(ticketId: string, toTicketId: string, text: string): { ticketId: string; inputId: string } {
+    const from = this.require(ticketId), to = this.require(toTicketId)
+    if (!from.groupId) throw new UserError('peerNoGroup')
+    if (!to.groupId || to.groupId !== from.groupId) throw new UserError('peerNotGroup')
+    if (from.id === to.id) throw new UserError('peerSelf')
+    if (!liveTicket(from)) throw new UserError('ticketEnded')
+    if (!liveTicket(to)) throw new UserError('peerEnded')
+    const at = this.now()
+    const input: TicketInput = { id: key('input', to.id, 'peer', from.id, at, text), kind: 'peer', from: from.id, text, at,
+      repoId: ticketRepoId(from) }
+    this.addInput(to, input)
+    return { ticketId: to.id, inputId: input.id }
   }
   /** The Triggers of a ticket's trigger Inputs, or of those of them whose Input ids are `ids`. */
   private triggersOf(ticket: Ticket, ids?: readonly string[]): Trigger[] {
@@ -362,7 +445,43 @@ export class Tickets extends EnginePart {
     this.repo.tickets.save(ticket)
     this.letGo(ticketId, waiting, left)
     this.emit('ticket.ended', { ticketId, by, outcome, ...why })
+    // A group teammate's end is a fact for the other repositories, and the group ends only once every ticket ended.
+    this.notifyPeersOnEnd(ticket)
+    this.endGroupIfDone(ticket)
     for (const assignment of stopping) this.options.executor.stop(ticket, assignment, reason ?? outcome)
+  }
+  /** Tell the group's still-live tickets that `ticket` ended, with its outcome, reason and last report, as a peer Input. */
+  private notifyPeersOnEnd(ticket: Ticket): void {
+    const group = this.groupOf(ticket)
+    if (!group || !ticket.ended) return
+    const repoId = ticketRepoId(ticket)
+    const reason = ticket.ended.reason && ticket.ended.reason !== ticket.ended.outcome ? ` (${ticket.ended.reason})` : ''
+    const summary = latestReport(ticket)?.summary
+    const text = `Peer ticket ${ticket.id} (repository ${repoId}) ended with outcome ${ticket.ended.outcome}${reason}.`
+      + (summary ? ` Its last report: ${summary.replace(/\s+/g, ' ').slice(0, 500)}` : '')
+      + ' Check the shared group directory and continue your part; this is a teammate event, not new authority.'
+    const at = this.now()
+    for (const entry of group.repos) {
+      if (entry.ticketId === ticket.id) continue
+      const peer = this.repo.tickets.get(entry.ticketId)
+      if (!peer || !liveTicket(peer)) continue
+      const input: TicketInput = { id: key('input', peer.id, 'peer', ticket.id, 'ended', ticket.ended.at), kind: 'peer', from: ticket.id,
+        repoId, text, at, event: 'ended' }
+      this.addInput(peer, input)
+    }
+  }
+  /** End a requirement group once every ticket it contains has ended, emitting `group.ended` once. */
+  private endGroupIfDone(ticket: Ticket): void {
+    const group = this.groupOf(ticket)
+    if (!group || group.ended) return
+    const tickets = this.groupTickets(group)
+    if (!tickets.length || tickets.some(item => !item.ended)) return
+    // The group ended when its last ticket's ending fact happened (such as a merge), not when this pass ran.
+    const at = tickets.map(item => item.ended!.at).sort().at(-1) ?? this.now()
+    group.ended = { at, outcome: groupOutcome(tickets) }
+    group.updatedAt = at
+    this.repo.groups.save(group)
+    this.emit('group.ended', { groupId: group.id, ticketIds: group.repos.map(item => item.ticketId), outcome: group.ended.outcome })
   }
   /**
    * Whether a ticket's work has not finished at a close at `at`: its worker took up a person's message the ticket decides and
@@ -377,8 +496,10 @@ export class Tickets extends EnginePart {
     const latest = latestAssignment(ticket)
     if (taken || !(Date.parse(latest?.createdAt ?? '') > Date.parse(at))) return taken
     const report = latest?.report
-    const later = ticket.inputs.some(input => input.kind !== 'policy-changed' && Date.parse(input.at) > Date.parse(report?.at ?? ''))
-    return report?.state !== 'ready' || ticket.undelivered.length > 0 || later
+    // Peer messages and ending events are teammate facts, not new work: they do not keep a ready ticket open past its close.
+    const pending = ticket.undelivered.some(id => ticket.inputs.find(input => input.id === id)?.kind !== 'peer')
+    const later = ticket.inputs.some(input => input.kind !== 'policy-changed' && input.kind !== 'peer' && Date.parse(input.at) > Date.parse(report?.at ?? ''))
+    return report?.state !== 'ready' || pending || later
   }
   /** Add a pending Assignment; a failed delivery to the one before it no longer concerns the ticket. */
   private newAssignment(ticket: Ticket): Assignment {
@@ -434,6 +555,13 @@ export class Tickets extends EnginePart {
     const { tier: _tier, ...execution } = ticket.execution
     this.repo.tickets.save({ ...ticket, execution: tier ? { ...execution, tier } : execution, updatedAt: this.now() })
     return true
+  }
+  /** Subscribe a non-primary group ticket to a source Thread for context only: it receives messages but owns no follow-up and is never resumed there. */
+  private subscribeAsContext(ticketId: string, ref: ThreadRef): void {
+    const thread = this.thread(ref)
+    if (!thread.subscriptions.includes(ticketId)) { thread.subscriptions.push(ticketId); this.emit('thread.subscribed', { threadKey: thread.key, ticketId }) }
+    if (!thread.context?.includes(ticketId)) thread.context = [...thread.context ?? [], ticketId]
+    this.repo.threads.save(thread)
   }
   /** Subscribe a ticket to a Thread; later Triggers on it reach the ticket as Inputs, as the ticket's own once it was for context. */
   private subscribe(ticketId: string, ref: ThreadRef): void {

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { githubOf, gitlabOf, type Deployment } from '../deployment.ts'
+import { githubOf, gitlabOf, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
 
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
@@ -76,11 +76,24 @@ export class Commands {
   /**
    * @param resolved - returns the resolved deployment setup, or throws while setup is still pending.
    * @param environment - variables overriding `process.env` for every command (such as isolated git settings).
+   * @param repoId - the repository of the deployment this instance addresses (`main` unless bound by `withRepo`).
    */
-  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal) {}
+  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal,
+    private readonly repoId: string = 'main') {}
   get deployment(): Deployment { return this.resolved() }
+  /** The primary repository's project path; callers working on another repository use `repo`. */
   get repository(): string { return this.deployment.repository }
-  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal])) : this }
+  /** The repository this instance is scoped to. @throws Error for an unknown repository id */
+  get repo(): RepoAccount { return repoOf(this.deployment, this.repoId) }
+  /**
+   * Returns Commands scoped to the deployment's repository `repoId` (`main` by default); GitLab calls then address that
+   * repository's project. @throws Error for an unknown repository id
+   */
+  withRepo(repoId: string): Commands {
+    repoOf(this.deployment, repoId)
+    return repoId === this.repoId ? this : new Commands(this.resolved, this.environment, this.signal, repoId)
+  }
+  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.repoId) : this }
   async run(program: string, args: string[], cwd?: string): Promise<string> {
     try {
       const { stdout } = await exec(program, args, { cwd, signal: this.signal, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
@@ -133,7 +146,9 @@ export class Commands {
   }
   private gitlabApi(path: string, flags: readonly string[]): string[] {
     if (outside(path)) throw new Error('GitLab calls are restricted to the configured project')
-    const { host, projectId } = gitlabOf(this.deployment)
+    const { host } = gitlabOf(this.deployment)
+    const { projectId } = this.repo
+    if (projectId === undefined) throw new Error(`Repository ${this.repo.id} has no GitLab project id`)
     return ['api', '--hostname', host, path ? `projects/${projectId}/${path}` : `projects/${projectId}`, ...flags]
   }
   /**

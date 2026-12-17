@@ -4,10 +4,12 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
 import { UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
+import type { Deployment } from '../../deployment.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, TIER_DESCRIPTION, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
-import { ticketCard } from '../cards.ts'
+import { groupCard, ticketCard } from '../cards.ts'
 import { PromptConfigSchema, savePrompts, type Prompts } from '../prompts.ts'
+import { resolveRepos, sourceRepoOf, type RequestedRepo } from '../repos.ts'
 import { readResource, type MainResourceHost, type ResourceHost } from '../resources.ts'
 import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
@@ -17,10 +19,15 @@ import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
+/** The repositories an accept declares, each with its role; as with a route item's other fields, checked when the item runs. */
+const ReposSchema = z.array(z.object({ repo_id: z.string().trim().min(1), role: z.enum(['change', 'context']).nullish() }).strict())
+/** The item schema's loose shape of `repos`, so a bad repository or role refuses only its own item. */
+const RequestedReposSchema = z.array(z.object({ repo_id: z.string(), role: z.string().nullish() }).strict())
 export interface MainToolsHost {
   readonly context: Context
   readonly engine: Pick<EngineForMainSession, 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note'> & EngineForPeople
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'threads' | 'atomic' | 'replyStatus' | 'settings'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'threads' | 'groups' | 'atomic' | 'replyStatus' | 'settings'>
+  readonly deployment: Pick<Deployment, 'repos'>
   readonly prompts: Pick<Prompts, 'preview' | 'save'>
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'modelRetry'>
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
@@ -32,14 +39,24 @@ export interface MainToolsHost {
   /** Runs an Engine command initiated by the main Session without emitting self-notifications. */
   quietly<T>(run: () => T): T
 }
-/** Schedules an Engine pass to execute the recorded routing decision and formats the tool response. */
-function routed(host: MainToolsHost, result: { decision?: DecisionKind; reason: string; ticketId?: string | undefined }) {
-  host.requestPass()
+/** A routing result's ticket and, when an accept created a requirement group, its group card and every ticket id. */
+type RoutedResult = { decision?: DecisionKind; reason: string; ticketId?: string | undefined; groupId?: string | undefined }
+/** Formats a routing result as the tools answer it: the recorded decision, why, the ticket card, and a group's card and ticket ids. */
+function fields(host: MainToolsHost, result: RoutedResult) {
   const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
+  const group = result.groupId ? host.store.groups.get(result.groupId) : undefined
   return { ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
-    ...(ticket ? { ticket: ticketCard(ticket) } : {}) }
+    ...(ticket ? { ticket: ticketCard(ticket) } : {}),
+    ...(group ? { group: groupCard(group, group.repos.flatMap(entry => host.store.tickets.get(entry.ticketId) ?? [])),
+      ticket_ids: group.repos.map(entry => entry.ticketId) } : {}) }
 }
-const fromDecision = (decision: Decision) => ({ decision: decision.kind, reason: reasonText(decision.reason), ticketId: decision.ticketId })
+/** Schedules an Engine pass to execute the recorded routing decision and formats the tool response. */
+function routed(host: MainToolsHost, result: RoutedResult) {
+  host.requestPass()
+  return fields(host, result)
+}
+const fromDecision = (decision: Decision) => ({ decision: decision.kind, reason: reasonText(decision.reason), ticketId: decision.ticketId,
+  ...decision.groupId ? { groupId: decision.groupId } : {} })
 /**
  * One routing decision of `orchestrator_route`. The schema holds only its shape: each kind's fields are checked as its item
  * runs (`FIELDS`), so an item that lacks one, or whose value breaks a limit, is refused alone.
@@ -53,6 +70,7 @@ const RouteItemSchema = z.object({
   acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
   executor_tier: z.string().nullish().describe(`accept: ${TIER_DESCRIPTION}`),
+  repos: RequestedReposSchema.nullish().describe('accept: the repositories the work spans, primary first, each as a change (edits it and opens its review) or context (reads it for reference) repository; only for a multi-repository deployment, omit for a single-repository request.'),
   reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it.'),
 }).strict()
 type RouteItem = z.infer<typeof RouteItemSchema>
@@ -66,6 +84,7 @@ const FIELDS: Record<Field, { check: z.ZodType; reads: readonly Kind[]; needs: r
   acknowledgement: { check: AcknowledgementSchema, reads: ['accept'], needs: ['accept'] },
   note: { check: RoutingNoteSchema, reads: ['accept', 'attach'], needs: [] },
   executor_tier: { check: z.string(), reads: ['accept'], needs: [] },
+  repos: { check: ReposSchema, reads: ['accept'], needs: [] },
   reason: { check: z.string().max(500), reads: ['ignore', 'stop'], needs: ['ignore'] },
 }
 /** Why an item cannot run: a field its kind needs is missing, or one it reads breaks its limit. */
@@ -73,7 +92,7 @@ function invalid(item: RouteItem): string | undefined {
   for (const [field, { check, reads, needs }] of Object.entries(FIELDS) as [Field, typeof FIELDS[Field]][]) {
     const value = item[field]
     if (!reads.includes(item.kind)) continue
-    if (value === undefined || value === null || value.trim() === '') {
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
       if (needs.includes(item.kind)) return `${item.kind} needs ${field}`
       continue
     }
@@ -88,7 +107,7 @@ function unknownTier(host: Pick<MainToolsHost, 'store'>, name: string): string |
   if (tiers.includes(name)) return undefined
   return tiers.length ? `executor_tier ${name} is not configured; the tiers are ${tiers.join(', ')}` : `executor_tier ${name} is not configured; no tier is, so omit it`
 }
-type Routed = { decision?: DecisionKind; reason: string; ticketId?: string | undefined; triggerIds?: readonly string[] }
+type Routed = RoutedResult & { triggerIds?: readonly string[] }
 /**
  * Carry out one routing decision as its Engine command, in a transaction of its own. `decided` holds the Triggers that this
  * call's earlier items decided, with their batches.
@@ -103,14 +122,22 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
     case 'accept': {
       const tier = item.executor_tier?.trim() ? unknownTier(host, item.executor_tier.trim()) : undefined
       if (tier) return { refused: tier }
+      // The repositories the item declares are normalized against the deployment's catalog and the trigger's own repository.
+      const trigger = host.store.triggers.get(item.trigger_id)
+      const requested: RequestedRepo[] | undefined = item.repos?.map(repo => ({ repo_id: repo.repo_id,
+        ...repo.role != null ? { role: repo.role as 'change' | 'context' } : {} }))
+      let repos: ReturnType<typeof resolveRepos>
+      try { repos = resolveRepos(host.deployment, requested, trigger ? sourceRepoOf(trigger) : undefined) }
+      catch (error) { return { refused: error instanceof Error ? error.message : String(error) } }
       const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
-        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note,
+        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, repos,
         ...item.executor_tier?.trim() ? { tier: item.executor_tier.trim() } : {} })
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }
       if (decision.id === before) {
-        return { decision: 'accept', reason: `Already accepted as ${decision.ticketId}; title and acknowledgement unchanged`, ticketId: decision.ticketId }
+        return { decision: 'accept', reason: `Already accepted as ${decision.ticketId}; title and acknowledgement unchanged`, ticketId: decision.ticketId,
+          ...decision.groupId ? { groupId: decision.groupId } : {} }
       }
       return { ...fromDecision(decision), triggerIds: decision.triggerIds }
     }
@@ -148,9 +175,7 @@ function routeTool(host: MainToolsHost): Tool {
           const result = route(host, item, decided)
           if ('refused' in result) return { ...head, ...result }
           for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
-          const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
-          return { ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
-            ...(ticket ? { ticket: ticketCard(ticket) } : {}) }
+          return { ...head, ...fields(host, result) }
         } catch (error) {
           if (error instanceof UserError) return { ...head, refused: error.message }
           host.context.logger.warn('dsh-superagent could not route trigger %s: %s', item.trigger_id, String(error))
@@ -230,12 +255,13 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         const tier = result.decision === 'accept' && result.executor_tier ? unknownTier(host, result.executor_tier) : undefined
         if (tier) return { refused: tier }
         const decided = await host.assessor.decide(trigger_id, AssessmentSchema.parse(result), signal)
-        return routed(host, { decision: decided.state as DecisionKind, reason: decided.reason, ticketId: decided.ticket_id })
+        return routed(host, { decision: decided.state as DecisionKind, reason: decided.reason, ticketId: decided.ticket_id,
+          ...decided.group_id ? { groupId: decided.group_id } : {} })
       },
     }),
     tool({
       name: 'orchestrator_reply',
-      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message. IM limit: ${IM_WORDS} words.`,
+      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message; for a multi-repository requirement group it is allowed only after the group ended, sends once for the whole group, and takes any ticket id of the group. IM limit: ${IM_WORDS} words.`,
       schema: z.object({
         trigger_id: z.string().optional().describe('The original human question, for an answer only.'),
         ticket_id: z.string().optional(),

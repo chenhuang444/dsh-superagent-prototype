@@ -7,7 +7,7 @@ import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { Store } from '../src/app/store.ts'
 import { Workspaces, changedPaths } from '../src/app/workspaces.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Group, Ticket } from '../src/core/index.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { KV } from '../src/kv.ts'
 import { gitEnv } from './fixtures/git.ts'
@@ -190,4 +190,19 @@ it('forgets a failed cleanup once its ticket resumed and ended again, which star
   now = NOW + DAY
   store.tickets.save({ ...stuck, ended: { ...stuck.ended!, at: new Date(now).toISOString() } })
   expect(await state('fix-stuck')).toMatchObject({ state: 'retained', dueAt: new Date(now + 7 * DAY).toISOString() })
+})
+
+
+it('never lists or cleans a requirement group shared directory as a ticket workspace, even inside the execution root', async () => {
+  const stateDir = join(base, 'state')
+  const group: Group = { id: 'group-1', name: 'fix-group', directory: join(stateDir, 'groups', 'fix-group'),
+    repos: [{ ticketId: 't1', repoId: 'web', role: 'change' }], origin: { triggerId: 'tr1', triggerIds: ['tr1'] }, createdAt: '', updatedAt: '' }
+  mkdirSync(group.directory, { recursive: true }); writeFileSync(join(group.directory, 'runtime.json'), '{}')
+  store.groups.save(group)
+  // An operator may set the execution root to the state directory (or its ancestor); the shared directory is still not a workspace.
+  store.saveSettings({ ...store.settings(), executor: { ...store.settings().executor, directory: stateDir } })
+  expect((await workspaces.view('all')).items.map(item => item.name)).not.toContain('groups')
+  await expect(workspaces.clean('groups', true)).rejects.toMatchObject({ code: 'unknownWorkspace' })
+  await expect(workspaces.clean('fix-group', true)).rejects.toMatchObject({ code: 'unknownWorkspace' })
+  expect(existsSync(join(group.directory, 'runtime.json'))).toBe(true)
 })

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { vi } from 'vitest'
 import { sourceContextOf, type SourceContextDeps } from '../../src/app/source-context.ts'
 import { Store } from '../../src/app/store.ts'
-import { Engine, type Ticket, type Trigger } from '../../src/core/index.ts'
+import { Engine, type Execution, type Ticket, type Trigger } from '../../src/core/index.ts'
 import { Commands, commandError } from '../../src/infra/commands.ts'
 import { HealthBoard } from '../../src/infra/health.ts'
 import { SettingsSchema, settingsPolicy } from '../../src/policy.ts'
@@ -14,6 +14,8 @@ import { SourceRegistry } from '../../src/sources/registry.ts'
 import { testGitlabDeployment } from './deployment.ts'
 
 export const WEB = 'https://gitlab.example.com/acme/widgets'
+/** The companion repository `web` (`acme/web`, project id 43) the multi-repository fixtures use. */
+export const WEB_REPO = 'https://gitlab.example.com/acme/web'
 const user = (username: string, bot = false) => ({ id: 100, username, name: username, state: 'active', avatar_url: 'x',
   web_url: `https://gitlab.example.com/${username}`, ...bot ? { bot: true } : {} })
 /** An Issue opened by alice. */
@@ -28,6 +30,15 @@ export const mr = (iid: number, fields: Record<string, unknown> = {}) => ({ ...i
 /** The agent's open MR from `branch`. */
 export const agentMr = (iid: number, branch: string, fields: Record<string, unknown> = {}) =>
   mr(iid, { author: user('agent-bot'), source_branch: branch, ...fields })
+/** An Issue of the companion repository `web` (project id 43). */
+export const webIssue = (iid: number, fields: Record<string, unknown> = {}) =>
+  issue(iid, { project_id: 43, web_url: `${WEB_REPO}/-/issues/${iid}`, ...fields })
+/** An open MR of the companion repository `web`, by carol from branch `fix`. */
+export const webMr = (iid: number, fields: Record<string, unknown> = {}) =>
+  mr(iid, { project_id: 43, web_url: `${WEB_REPO}/-/merge_requests/${iid}`, source_project_id: 43, target_project_id: 43, ...fields })
+/** The agent's open MR of the companion repository `web` from `branch`. */
+export const agentWebMr = (iid: number, branch: string, fields: Record<string, unknown> = {}) =>
+  webMr(iid, { author: user('agent-bot'), source_branch: branch, ...fields })
 /** A note by `username`; `fields` may make it a diff note or a system note. */
 export const note = (id: number, username: string, body: string, fields: Record<string, unknown> = {}) => ({ id, body,
   author: user(username, /_bot/.test(username)), created_at: `2026-09-09T00:00:${String(id % 60).padStart(2, '0')}Z`,
@@ -41,20 +52,24 @@ export const discussion = (id: string, notes: unknown[], threaded = notes.length
 export const refused = (status: number, text: string) => commandError({ stderr: `glab: ${text} (HTTP ${status})`, code: 1 })
 type Route = unknown | ((flags: string[]) => unknown)
 /**
- * Answers `glab api --hostname gitlab.example.com projects/42/<path>` from `routes` by path without its query (`''` for the
- * project), as ndjson for `--paginate`; a missing list is empty and a missing item is 404. Returns the paths read with their
- * queries, and the flags of each call.
+ * Answers `glab api --hostname gitlab.example.com projects/<id>/<path>` from `routes` by path without its query (`''` for the
+ * project), as ndjson for `--paginate`; a missing list is empty and a missing item is 404. A route may be keyed
+ * `<projectId> <path>` to answer one repository differently from another. Every Commands instance (including ones scoped by
+ * `withRepo` and `withSignal`) runs through the same spy, so the project each call addressed is recorded. Returns the paths
+ * read with their queries, and the project, path and flags of each call.
  */
-export function glab(commands: Commands, routes: Record<string, Route>) {
-  const reads: string[] = [], calls: { path: string; flags: string[] }[] = []
-  vi.spyOn(commands, 'withSignal').mockReturnValue(commands)
-  const run = vi.spyOn(commands, 'run').mockImplementation(async (_program, args) => {
+export function glab(_commands: Commands, routes: Record<string, Route>) {
+  const reads: string[] = [], calls: { project: number; path: string; flags: string[] }[] = []
+  const run = vi.spyOn(Commands.prototype, 'run').mockImplementation(async (_program, args) => {
     const [api, hostname, host, resource = '', ...flags] = args
     if (api !== 'api' || hostname !== '--hostname' || host !== 'gitlab.example.com') throw new Error(`Unexpected glab call ${args.join(' ')}`)
-    const path = resource.replace(/^projects\/42\/?/, '')
-    reads.push(path); calls.push({ path, flags })
+    const target = /^projects\/(\d+)(?:\/(.*))?$/.exec(resource)
+    if (!target) throw new Error(`Unexpected GitLab project path ${resource}`)
+    const project = Number(target[1])
+    const path = target[2] ?? ''
+    reads.push(path); calls.push({ project, path, flags })
     const bare = path.split('?')[0]!
-    const route = routes[bare]
+    const route = routes[`${project} ${bare}`] ?? routes[bare]
     const paginated = flags.includes('--paginate')
     const value: unknown = typeof route === 'function' ? (route as (flags: string[]) => unknown)(flags)
       : route ?? (paginated || /(notes|discussions|jobs|pipelines|tree)$/.test(bare) ? [] : refused(404, '404 Not Found'))
@@ -79,7 +94,7 @@ export function gitlabHost(config: Record<string, unknown> = {}, overrides: Part
   const executor = { start: vi.fn(async () => {}), deliver: vi.fn(async () => {}), stop: vi.fn(async () => {}) }
   const engine = new Engine({ repo: store, scope: sources, policy: () => settingsPolicy(store.settings(), sources),
     assessor: { request: vi.fn(async () => {}) }, executor, outbox: { send: () => {}, status: () => undefined, withdraw: () => {} } })
-  const deployment = testGitlabDeployment()
+  const deployment = overrides.deployment ?? testGitlabDeployment()
   const commands = new Commands(() => deployment, {}, new AbortController().signal)
   const receive = vi.fn(async (trigger: Trigger) => { const result = engine.receive(trigger); engine.evaluateDue(); return result })
   const deps: SourceContextDeps = { store, engine, outbox: { send: message => { store.receipts.add(message) } }, commands, sources, deployment,
@@ -93,4 +108,4 @@ export const ticket = (id: string, fields: Partial<Ticket> = {}): Ticket => ({ i
   mandate: { strength: 'explicit', policyVersion: '', basis: { via: 'listed' }, actor: { source: 'gitlab', id: 'alice' }, scope: '' },
   channels: [], assignments: [{ id: `a-${id}`, state: 'running', createdAt: '2026-09-01T00:00:00Z' }], inputs: [], undelivered: [],
   createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z', origin: { triggerId: `source-${id}`, triggerIds: [] }, ...fields })
-export const execution = (name: string) => ({ name, directory: `/w/${name}`, assignment: '' })
+export const execution = (name: string, fields: Partial<Execution> = {}): Execution => ({ name, directory: `/w/${name}`, assignment: '', ...fields })

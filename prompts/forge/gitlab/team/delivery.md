@@ -6,6 +6,10 @@ Refresh the comparison when later UI changes make it stale.
 If a real baseline capture is unavailable, state the missing evidence and limitation honestly, keep the handoff incomplete, and do not claim the UI MR is ready.
 Workers capture and verify the comparison; the orchestrator checks the reported evidence before delivering a ready result.
 
+In a requirement group, each ticket delivers only its own repository's merge request; a context repository opens none and needs none; $DSH_SUPERAGENT_GITLAB_URL/$DSH_SUPERAGENT_GITLAB_PROJECT and $DSH_SUPERAGENT_GITLAB_PROJECT_ID name this ticket's own repository, so the merge and withdraw commands address its merge request.
+A base or shared repository may merge before a consumer repository: when a peer ends, continue your repository's part against what merged, and leave the group's final result to the main Session after every ticket ended.
+Put local end-to-end notes and port agreements in $DSH_SUPERAGENT_GROUP_DIR, such as runtime.json, and never commit local overrides to delivery branches.
+
 Request the reviews that the matched rules, the assignment, these prompts or repository instructions ask for, with gitlab_mr_update reviewer_usernames.
 Upload Before and After captures with gitlab_upload and put the Markdown it returns in the MR description.
 Never enable auto-merge as the agent account, so the agent does not merge its own work: enable it only with the merge CLI this section names, as `<merge CLI> mr merge <iid> --auto-merge --sha <sha> --repo $DSH_SUPERAGENT_GITLAB_URL/$DSH_SUPERAGENT_GITLAB_PROJECT`.

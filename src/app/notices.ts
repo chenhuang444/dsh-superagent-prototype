@@ -5,7 +5,7 @@ import { triggerMessage } from '../executor/dsh.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { repliedTo } from './links.ts'
 import type { Store } from './store.ts'
-import { ticketCard } from './cards.ts'
+import { groupCard, ticketCard } from './cards.ts'
 
 /**
  * A background notice tuple for the main Session: `[name, value, summary]`, where `name` is the coalescing key in
@@ -43,15 +43,18 @@ export const subscriptionNotice = (thread: string, at?: string): Notice => [`sub
 
 /**
  * Converts an unsolicited domain event into a main-Session notice (`ticket.ended`, `trigger.requeued`, or
- * `thread.unsubscribed` by a person or executor); returns `undefined` for events that require no notice.
+ * `thread.unsubscribed` by a person or executor); returns `undefined` for events that require no notice. A requirement
+ * group's tickets are reported once through `groupEndedRelay` when the group ends, not one `ticket_ended` each.
  */
 export function eventNotice(event: DomainEvent, ticket: (id: string) => Ticket | undefined = () => undefined): Notice | undefined {
   const { at } = event
   if (event.type === 'ticket.ended') {
     const { ticketId, by, outcome, reason = outcome } = event.data
     const ended = ticket(ticketId)
+    if (ended?.groupId) return undefined
     return receiptNotice(ended ? { ticket_ended: brief(ended) } : { ticket_ended: ticketId, by, outcome, reason, at }, `Ticket ${ticketId} ended (${reason})`)
   }
+  if (event.type === 'group.ended') return undefined
   if (event.type === 'trigger.requeued') {
     const id = event.data.triggerId
     return receiptNotice({ trigger_requeued: id, read: `trigger/${id}`, at }, `Trigger ${id} queued for a fresh assessment`)
@@ -103,6 +106,21 @@ export function followupRelay(message: { trigger_id: string },
   tickets: readonly { ticket_id: string; title: string; state: string; context?: boolean }[]): Relay {
   return { id: `followup:${message.trigger_id}`, text: JSON.stringify({ kind: 'follow_up', ...message, delivered_to: tickets,
     note: FOLLOWUP_NOTE }) }
+}
+/** What a `group_ended` relay asks of the main Session: one result for the whole group, only now that every ticket ended. */
+const GROUP_ENDED_NOTE = 'The requirement group ended. Send its one result with orchestrator_reply purpose=result, using any ticket id of the group; '
+  + 'it goes once to the primary ticket\'s source conversation. Send no result per ticket, and send none before the group ends.'
+/**
+ * Builds the steering relay for a requirement group that ended: its group card (each repository's ticket, role, state and
+ * ending) and each member ticket's card, asking the main Session to send the group's one result now; returns `undefined`
+ * when the group is unknown or has not ended. A reopened group that ends again gets a new id from its new end time.
+ */
+export function groupEndedRelay(store: Pick<Store, 'groups' | 'tickets'>, groupId: string): Relay | undefined {
+  const group = store.groups.get(groupId)
+  if (!group?.ended) return undefined
+  const tickets = group.repos.flatMap(entry => { const found = store.tickets.get(entry.ticketId); return found ? [found] : [] })
+  return { id: `group-ended:${group.id}:${group.ended.at}`, text: JSON.stringify({ kind: 'group_ended', group: groupCard(group, tickets),
+    tickets: tickets.map(ticket => ticketCard(ticket)), note: GROUP_ENDED_NOTE }) }
 }
 /** Formats a worker report relay for the main Session (truncating summaries over 600 characters behind `ticket/<id>/result`); `replyTo` names the human question trigger it answers. */
 export function resultRelay(ticket: Ticket, state: string, text: string, replyTo?: string): Relay {

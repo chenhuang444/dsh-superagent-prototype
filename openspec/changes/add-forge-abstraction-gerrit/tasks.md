@@ -1,3 +1,5 @@
+> 注（2026-12-17）：本 change 在 Context/Non-Goals/D1 中“单 forge、不预留多 forge 数据结构”的边界，就多仓库/多连接而言已被 `openspec/changes/add-multi-repo-ticket-groups` 取代/扩展（`RepoAccount.forge/source`、按仓库的 `ForgeReview`/`readPath`、组名作 Gerrit topic、按仓库 prepare/cleanup、组生命周期；见该 change D10）。本清单保留全部历史任务，不删除；Gerrit 实现与多 forge 组合仍待后续 Gerrit change。
+
 ## 1. 回归基线（只加测试，不改行为）
 
 - [x] 1.1 新增 `tests/github-baseline.spec.ts`：用默认设置和 GitHub 部署渲染 orchestrator、worker 的完整内置 prompt、全部 `builtInParts`、两个 skill 以及 Executor 工具的 JSON schema，存为 vitest 快照 `tests/__snapshots__/github-baseline.spec.ts.snap`。验证：`pnpm test` 通过，快照文件已提交。

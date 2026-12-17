@@ -6,7 +6,8 @@ Do not alter remote state, authorization, or configuration while reading.
 Use glab for every GitLab read; it reaches the deployment's GitLab server, so use `glab api` with an explicit API path such as `projects/$DSH_SUPERAGENT_GITLAB_PROJECT_ID/...`, or `--repo $DSH_SUPERAGENT_GITLAB_URL/$DSH_SUPERAGENT_GITLAB_PROJECT` for other commands.
 Write to GitLab only with the gitlab_* tools, never with glab.
 `glab api` has no --jq option: write its output to a file and read or filter it there, and add `--paginate --output ndjson` for lists.
-The watcher remains limited to the deployment's project; linked context may be read elsewhere.
+The watcher remains limited to the deployment's repositories; linked context may be read elsewhere.
+In a requirement group, $DSH_SUPERAGENT_GITLAB_PROJECT, $DSH_SUPERAGENT_GITLAB_PROJECT_ID and $DSH_SUPERAGENT_REPO_PROJECT name this ticket's repository; read a companion repository's originals with orchestrator_read as gitlab/<repoId>/..., and keep writes with the gitlab_* tools on this ticket's own repository.
 Feishu uses --as bot; unavailable content does not authorize switching to the user's identity.
 Start with lark-cli <domain> --help, schema <service.resource.method>, or skills read lark-im.
 Follow root_id, parent_id, thread_id, forwarded message IDs and document URLs recursively as relevant, tracking visited IDs.

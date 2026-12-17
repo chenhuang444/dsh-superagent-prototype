@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Config, SETUP_FIELDS, executable, machineOf, resolveDeployment, resolveFeishuBot, resolveMeego, setupFields, type Machine, type Probe } from '../src/deployment.ts'
+import { Config, SETUP_FIELDS, executable, machineOf, primaryRepo, repoForTicket, repoOf, resolveDeployment, resolveFeishuBot, resolveMeego, setupFields, type Deployment, type Machine, type Probe } from '../src/deployment.ts'
 import { setupChanged } from '../src/app/setup.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { testDeployment, testGitlabDeployment, testMultiRepoDeployment, testRepo } from './fixtures/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 const exec = promisify(execFile)
@@ -74,9 +75,34 @@ describe('setup fields', () => {
     const feishu = settings({ github: { repository: 'acme/widgets', cli: 'gh' }, gitlab: { url: 'https://gitlab.example.com', project: 'acme/widgets' }, feishu: { cli: 'lark2' } })
     expect([setupChanged(before, github, 'github'), setupChanged(before, gitlab, 'github'), setupChanged(before, feishu, 'github')]).toEqual([true, false, true])
     expect([setupChanged(before, github, 'gitlab'), setupChanged(before, gitlab, 'gitlab'), setupChanged(before, feishu, 'gitlab')]).toEqual([false, true, true])
-    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger'], feishu: ['cli'],
+    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos'], feishu: ['cli'],
       meego: ['cli', 'profile'] })
     expect(SETUP_FIELDS).toEqual({ github: ['repository', 'cli'], feishu: ['cli'], meego: ['cli', 'profile'] })
+    // Companion repositories are a setup-read field too: changing them restarts dsh-superagent.
+    const companions = settings({ github: { repository: 'acme/widgets', cli: 'gh' }, gitlab: { url: 'https://gitlab.example.com', project: 'acme/widgets',
+      repos: [{ id: 'web', project: 'acme/web' }] }, feishu: { cli: 'lark' } })
+    expect([setupChanged(before, companions, 'gitlab'), setupChanged(before, companions, 'github')]).toEqual([true, false])
+  })
+})
+
+describe('repository catalog', () => {
+  const deployment = testMultiRepoDeployment()
+  it('names the primary repository main by default, finds companions, and refuses unknown ids listing the catalog', () => {
+    const github = testDeployment()
+    expect(github.repos).toEqual([testRepo('main', 'acme/widgets')])
+    expect(primaryRepo(github)).toEqual(github.repos[0]!)
+    expect(repoOf(github)).toBe(github.repos[0])
+    expect(repoOf(deployment, 'main')).toMatchObject({ id: 'main', project: 'acme/widgets', projectId: 42 })
+    expect(repoOf(deployment, 'web')).toMatchObject({ id: 'web', project: 'acme/web', projectId: 43 })
+    expect(() => repoOf(deployment, 'nope')).toThrow('Unknown repository "nope"; this deployment\'s repositories are main, web')
+    // Records from before the catalog still resolve their primary repository from the deployment's own fields.
+    const legacy = { ...testGitlabDeployment(), repos: undefined } as unknown as Deployment
+    expect(repoOf(legacy)).toMatchObject({ id: 'main', forge: 'gitlab', source: 'gitlab', project: 'acme/widgets', projectId: 42, web: 'https://gitlab.example.com' })
+  })
+  it('chooses the repository a ticket records in execution.repoId, defaulting to main', () => {
+    expect(repoForTicket(deployment, { execution: { name: 'a', directory: '/w/a', assignment: '' } })).toMatchObject({ id: 'main' })
+    expect(repoForTicket(deployment, { execution: { name: 'a', directory: '/w/a', assignment: '', repoId: 'web' } })).toMatchObject({ id: 'web', project: 'acme/web' })
+    expect(() => repoForTicket(deployment, { execution: { name: 'a', directory: '/w/a', assignment: '', repoId: 'ghost' } })).toThrow('Unknown repository "ghost"')
   })
 })
 
@@ -85,6 +111,8 @@ describe('setup', () => {
     const deployment = await resolveDeployment(machine(), { repository: 'acme/widgets', cli: 'gh' }, probe, path)
     expect(deployment).toMatchObject({ repository: 'acme/widgets', github: { cli: join(dir, 'bin', 'gh'), login: 'Agent-Bot', noreply: '7+Agent-Bot@users.noreply.github.com' } })
     expect(deployment.github).toEqual({ cli: join(dir, 'bin', 'gh'), login: 'Agent-Bot', noreply: '7+Agent-Bot@users.noreply.github.com' })
+    // A GitHub deployment has only the primary repository, named by the canonical repository GitHub reported.
+    expect(deployment.repos).toEqual([{ id: 'main', forge: 'github', source: 'github', project: 'acme/widgets', web: 'https://github.com' }])
     expect(deployment).not.toHaveProperty('feishu')
     // A renamed repository is still resolved by its old name; notifications carry GitHub's current full_name.
     expect((await resolveDeployment(machine(), { repository: 'acme/gadgets', cli: 'gh' }, probe, path)).repository).toBe('acme/widgets')
