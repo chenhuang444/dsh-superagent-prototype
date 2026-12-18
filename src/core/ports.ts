@@ -73,8 +73,11 @@ export interface Executor {
   stop(ticket: Ticket, assignment: Assignment, reason: string): void
 }
 
-/** A message for a Channel; `ticketId` names the Ticket it is for, when there is one. */
-export interface OutboundMessage { id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice'; ticketId?: string }
+/**
+ * A message for a Channel; `ticketId` names the Ticket it is for, when there is one. `completion` settles an earlier
+ * acknowledgement once its Ticket's work is ready (GitLab replaces the acknowledgement's 👀 reaction with ✅); it posts no text.
+ */
+export interface OutboundMessage { id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice' | 'completion'; ticketId?: string }
 /** A queued message waits (`pending`), went out (`sent`), or was dropped because its conversation can never receive it (`dropped`). */
 export type ReplyStatus = 'pending' | 'sent' | 'dropped'
 /** The messages queued for Channels; the Engine queues them inside its commands, and a sender delivers them later. */
@@ -98,6 +101,8 @@ export interface DomainEvents {
   /** Every ticket of a requirement group ended; one user-facing end notice and one final result follow. */
   'group.ended': { groupId: string; ticketIds: string[]; outcome: GroupOutcome }
   'ticket.resumed': { ticketId: string; triggerId: string }
+  /** A worker reported a ready result; the ticket ends now or waits on the Threads it follows. */
+  'ticket.ready': { ticketId: string }
   'ticket.ended': { ticketId: string; by: TicketEndBy; outcome: TicketOutcome; reason?: string }
   'assignment.started': { ticketId: string; assignmentId: string }
   'assignment.ended': { ticketId: string; assignmentId: string; reason: string }

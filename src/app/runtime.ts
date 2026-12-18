@@ -13,9 +13,10 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lockSync } from 'proper-lockfile'
-import { Engine, key, reasonText, ticketRepoId, type ChannelRef, type EngineForSettings, type GroupOutcome, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
+import { Engine, key, latestAssignment, reasonText, ticketRepoId, type ChannelRef, type EngineForSettings, type GroupOutcome, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
+import { hasGitlabReactionTarget } from '../sources/gitlab-channel.ts'
 import { Commands } from '../infra/commands.ts'
 import { repoForTicket, type Deployment, type Machine } from '../deployment.ts'
 import { forgeOf } from '../forge/index.ts'
@@ -183,6 +184,9 @@ export class Runtime extends Service implements SourceHost {
           if (event.type === 'ticket.created') store.afterCommit(() => { workspaces.request() })
           // A requirement group ends once every ticket ended: one merged channel notice, and one relay asking for its result.
           if (event.type === 'group.ended' && setup.configured()) this.groupEnded(event.data.groupId, event.data.outcome)
+          // A worker's ready report queues the completion reactions for the ticket's GitLab acknowledgements; a single ticket
+          // is complete then, while a requirement group waits until every member is ready or finished.
+          if (event.type === 'ticket.ready' && setup.configured()) this.completeReactions(event.data.ticketId)
           // Notify the ticket's conversations whenever it ends with its review (a pull request, a merge request, a Gerrit
           // change) merged or closed, as its own repository's forge words it. A group's tickets leave that to the group's
           // single merged notice.
@@ -191,6 +195,9 @@ export class Runtime extends Service implements SourceHost {
             const request = store.triggers.get(ended.origin.triggerId)?.text ?? ''
             for (const message of this.forgeForTicket(ended).review.endNotices(ended, request, setup.deployment)) outbox.send(message)
           }
+          // A group member may be the last to finish by ending (for example, its merge request merging after the others
+          // reported ready), so its ending event checks whether the group's acknowledgements can now be completed too.
+          if (ended?.groupId && setup.configured()) this.completeReactions(ended.id)
         } })
       // Update the `evals` health entry on every pass if an evaluation failed as unavailable within the last hour.
       const evals = board.claim('evals', { state: 'ready', detail: 'No unavailable Eval in the last hour' })
@@ -324,6 +331,40 @@ export class Runtime extends Service implements SourceHost {
     }
     const relay = groupEndedRelay(this.store, group.id)
     if (relay) this.sessions.relay(relay.id, relay.text)
+  }
+  /**
+   * Queue the completion of a ticket's GitLab acknowledgements once its work is ready: for a single ticket, when its worker
+   * reports ready; for a requirement group, once every member ticket has reported ready or ended without being stopped, using
+   * the primary ticket's acknowledgements, which the group owns. A completion replaces the acknowledgement's 👀 with ✅ on the
+   * same note, Issue or MR; acknowledgements sent as notes, dropped ones, and other Sources' channels get none.
+   */
+  private completeReactions(ticketId: string): void {
+    const ticket = this.store.tickets.get(ticketId)
+    if (!ticket) return
+    const target = ticket.groupId ? this.completedGroup(ticket.groupId) : ticket
+    if (!target) return
+    for (const receipt of this.store.receipts.forTicket(target.id)) {
+      if (receipt.kind !== 'acknowledgement' || receipt.channel.source !== 'gitlab' || receipt.status === 'dropped') continue
+      if (!hasGitlabReactionTarget(receipt.channel.address)) continue
+      this.outbox.send({ id: key('done', receipt.id), channel: receipt.channel, text: '', kind: 'completion', ticketId: target.id })
+    }
+  }
+  /**
+   * The primary ticket of a requirement group whose every member has finished its work, else undefined. A member has
+   * finished when its latest report is ready, or it ended as completed, merged or dropped; a member stopped by a person, or
+   * one whose review closed before it reported ready, has not.
+   */
+  private completedGroup(groupId: string): Ticket | undefined {
+    const group = this.store.groups.get(groupId)
+    if (!group) return undefined
+    const tickets = group.repos.flatMap(entry => { const ticket = this.store.tickets.get(entry.ticketId); return ticket ? [ticket] : [] })
+    if (!tickets.length || tickets.length !== group.repos.length) return undefined
+    const done = (ticket: Ticket): boolean => {
+      if (ticket.ended?.outcome === 'stopped') return false
+      if (latestAssignment(ticket)?.report?.state === 'ready') return true
+      return ticket.ended?.outcome === 'completed' || ticket.ended?.outcome === 'merged' || ticket.ended?.outcome === 'dropped'
+    }
+    return tickets.every(done) ? this.store.tickets.get(group.repos[0]!.ticketId) : undefined
   }
   checkSetup(): void { this.setup.check() }
   receive(trigger: Trigger): ReceiveResult { return this.passes.receive(trigger) }

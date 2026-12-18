@@ -879,6 +879,24 @@ describe('worker reports', () => {
     expect(outcome('failed', false)).toMatchObject({ attention: { question: 'Merge it?' } })
     expect(outcome('failed', false)).not.toHaveProperty('ended')
   })
+  it('emits ticket.ready for a ready report only, including while the ticket waits on a followed Thread', () => {
+    const events: { type: string; data: Record<string, unknown> }[] = []
+    const h = harness({}, { emit: event => events.push(event) })
+    const ticketId = accepted(h).ticketId!
+    events.length = 0
+    for (const state of ['progress', 'waiting', 'blocked', 'failed'] as const) h.engine.report(ticketId, { state, summary: 'x' })
+    expect(events.filter(event => event.type === 'ticket.ready')).toEqual([])
+    h.engine.report(ticketId, { state: 'ready', summary: 'done' })
+    expect(events.filter(event => event.type === 'ticket.ready')).toMatchObject([{ type: 'ticket.ready', data: { ticketId } }])
+    // A ready report still emits when the ticket stays open awaiting its followed review.
+    const other = accepted(h, '2', 't2').ticketId!
+    h.engine.bindThread(other, { source: 'gh', id: 'pr-9' }, true)
+    events.length = 0
+    h.engine.report(other, { state: 'ready', summary: 'ready' })
+    expect(h.repo.tickets.get(other)).not.toHaveProperty('ended')
+    expect(events.map(event => event.type)).toEqual(['ticket.ready'])
+    expect(events[0]).toMatchObject({ type: 'ticket.ready', data: { ticketId: other } })
+  })
   it('refuses a question with a result or an answer, and questions or answers that name no person\'s message of the ticket', () => {
     const h = harness()
     const ticketId = accepted(h).ticketId!

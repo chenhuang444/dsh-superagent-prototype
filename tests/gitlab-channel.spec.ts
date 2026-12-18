@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { OutboundMessage } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
-import { gitlabLink, sendGitlab } from '../src/sources/gitlab-channel.ts'
+import { DONE_EMOJI, gitlabLink, hasGitlabReactionTarget, sendGitlab } from '../src/sources/gitlab-channel.ts'
 import { gitlabChannel } from '../src/sources/gitlab-trigger.ts'
 import { testGitlab, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { glab, note, refused, WEB, WEB_REPO } from './fixtures/gitlab.ts'
@@ -36,7 +36,8 @@ it('replies into the discussion of the note it answers, and on the MR when that 
 })
 
 const ack = (channel: ReturnType<typeof gitlabChannel>): OutboundMessage => ({ id: 'a1', channel, text: '收到：改按钮文字。', kind: 'acknowledgement' })
-const award = (username: string, name = 'eyes') => ({ id: 1, name, user: { username } })
+const completion = (channel: ReturnType<typeof gitlabChannel>, id = 'c1'): OutboundMessage => ({ id, channel, text: '', kind: 'completion' })
+const award = (username: string, name = 'eyes', id = 1) => ({ id, name, user: { username } })
 
 it('acknowledges by reacting 👀 to the person\'s note, Issue or MR, once, and posts no note', async () => {
   const onNote = glab(commands, { 'merge_requests/34/notes/5/award_emoji': (flags: string[]) => flags.includes('POST') ? award('agent-bot') : [] })
@@ -69,6 +70,96 @@ it('posts an acknowledgement as a note when there is nothing to react to, or the
   const reply = glab(commands, { 'merge_requests/34/discussions/abcdef12/notes': { id: 10 } })
   expect(await sendGitlab({ commands }, message(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('sent')
   expect(reply.calls.filter(call => call.flags.includes('POST')).map(call => call.path)).toEqual(['merge_requests/34/discussions/abcdef12/notes'])
+})
+
+it('replaces the account\'s 👀 with ✅ on completion, keeps other people\'s reactions, and is idempotent', async () => {
+  const awards = [award('carol', 'eyes', 3), award('agent-bot', 'eyes', 10), award('carol', DONE_EMOJI, 4)]
+  let next = 11
+  const target = 'merge_requests/34/notes/5/award_emoji'
+  const api = glab(commands, {
+    [target]: (flags: string[]) => {
+      if (!flags.includes('POST')) return awards
+      const item = award('agent-bot', flags.find(flag => flag.startsWith('name='))!.slice('name='.length), next++)
+      awards.push(item)
+      return item
+    },
+    [`${target}/10`]: (flags: string[]) => {
+      if (flags.includes('DELETE')) awards.splice(awards.findIndex(item => item.id === 10), 1)
+      return {}
+    },
+  })
+  const channel = gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })
+  expect(await sendGitlab({ commands }, completion(channel))).toBe('sent')
+  expect(api.calls.filter(call => call.flags.includes('POST'))).toEqual([{ project: 42, path: target, flags: ['-X', 'POST', '-f', `name=${DONE_EMOJI}`] }])
+  expect(api.calls.filter(call => call.flags.includes('DELETE'))).toEqual([{ project: 42, path: `${target}/10`, flags: ['-X', 'DELETE'] }])
+  expect(awards.map(item => [item.name, item.user?.username])).toEqual([
+    ['eyes', 'carol'], [DONE_EMOJI, 'carol'], [DONE_EMOJI, 'agent-bot']])
+  // A retry sees the account's ✅ and no 👀 of its own, so it only reads.
+  api.calls.length = 0
+  expect(await sendGitlab({ commands }, completion(channel))).toBe('sent')
+  expect(api.calls.map(call => call.flags.includes('POST') || call.flags.includes('DELETE'))).toEqual([false])
+})
+
+it('completes with ✅ when the 👀 is already gone, and a late acknowledgement retry adds no 👀 after it', async () => {
+  const awards = [award('agent-bot', DONE_EMOJI, 7)]
+  let next = 8
+  const target = 'issues/12/award_emoji'
+  const api = glab(commands, {
+    [target]: (flags: string[]) => {
+      if (!flags.includes('POST')) return awards
+      const item = award('agent-bot', flags.find(flag => flag.startsWith('name='))!.slice('name='.length), next++)
+      awards.push(item)
+      return item
+    },
+  })
+  const channel = gitlabChannel(false, 12, undefined, undefined, { description: 'true' })
+  expect(await sendGitlab({ commands }, completion(channel))).toBe('sent')
+  expect(api.calls.filter(call => call.flags.includes('POST') || call.flags.includes('DELETE'))).toEqual([])
+  // An acknowledgement retry finds the account's ✅, so it neither adds a 👀 nor posts a note.
+  expect(await sendGitlab({ commands }, ack(channel))).toBe('sent')
+  expect(api.calls.filter(call => call.flags.includes('POST') || call.flags.includes('DELETE'))).toEqual([])
+  expect(api.calls.some(call => call.path.endsWith('/notes'))).toBe(false)
+})
+
+it('posts nothing for a completion whose address names no note or description', async () => {
+  const api = glab(commands, {})
+  expect(hasGitlabReactionTarget({ note: '5' })).toBe(true)
+  expect(hasGitlabReactionTarget({ description: 'true' })).toBe(true)
+  expect(hasGitlabReactionTarget({})).toBe(false)
+  expect(await sendGitlab({ commands }, completion(gitlabChannel(true, 34)))).toBe('sent')
+  expect(api.calls).toEqual([])
+})
+
+it('drops a completion as gone when the note is gone, and retries a failed deletion until the 👀 is removed', async () => {
+  glab(commands, { 'merge_requests/34/notes/5/award_emoji': refused(404, '404 Not found') })
+  expect(await sendGitlab({ commands }, completion(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('gone')
+  vi.restoreAllMocks()
+  const target = 'merge_requests/34/notes/5/award_emoji'
+  let awards = [award('agent-bot', 'eyes', 10)]
+  let failDelete = true
+  const api = glab(commands, {
+    [target]: (flags: string[]) => {
+      if (!flags.includes('POST')) return awards
+      const item = award('agent-bot', DONE_EMOJI, 11)
+      awards.push(item)
+      return item
+    },
+    [`${target}/10`]: (flags: string[]) => {
+      if (flags.includes('DELETE')) {
+        if (failDelete) throw refused(502, '502 Bad Gateway')
+        awards = awards.filter(item => item.id !== 10)
+      }
+      return {}
+    },
+  })
+  const channel = gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })
+  await expect(sendGitlab({ commands }, completion(channel))).rejects.toThrow('502')
+  // The retry finds the ✅ already added and only has to remove the 👀.
+  failDelete = false
+  expect(await sendGitlab({ commands }, completion(channel))).toBe('sent')
+  expect(api.calls.filter(call => call.flags.includes('POST')).length).toBe(1)
+  expect(api.calls.filter(call => call.flags.includes('DELETE')).length).toBe(2)
+  expect(awards.map(item => item.name)).toEqual([DONE_EMOJI])
 })
 
 it('starts and signs a personal note and acknowledgement fallback', async () => {

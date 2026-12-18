@@ -18,6 +18,7 @@ import { credentialHelper, workerGitConfig } from '../src/infra/environment.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { gitlabKind } from '../src/sources/gitlab.ts'
 import { gitlabChannel } from '../src/sources/gitlab-trigger.ts'
+import { DONE_EMOJI } from '../src/sources/gitlab-channel.ts'
 import '../src/forge/gitlab.ts'
 import { key, type Trigger } from '../src/core/index.ts'
 import { testMachine } from './fixtures/deployment.ts'
@@ -33,13 +34,14 @@ const agentMr = (projectId: number, project: string, iid: number, branch: string
   closed_at: null, merge_when_pipeline_succeeds: false, draft: false, head_pipeline: null, ...overrides,
 })
 /** A GitLab MR Trigger in repository `repo`; the primary repository's channel carries no repo fields. */
-const mrTrigger = (repo: 'main' | 'web', iid: number, fields: { addressed?: 'mention'; text?: string } = {}): Trigger => {
+const mrTrigger = (repo: 'main' | 'web', iid: number,
+  fields: { addressed?: 'mention'; text?: string; react?: { note: string } | { description: 'true' } | Record<string, never> } = {}): Trigger => {
   const project = repo === 'web' ? 'acme/web' : 'acme/widgets'
   const thread = repo === 'web' ? `web:mr:${iid}` : `mr:${iid}`
   const url = `https://gitlab.example.com/${project}/-/merge_requests/${iid}`
   return { id: key('gitlab-mr', thread), source: 'gitlab', threads: [{ source: 'gitlab', id: thread }], actor: { source: 'gitlab', id: 'alice' }, human: true,
     at: '2026-09-09T00:00:03Z', text: fields.text ?? '请把登录页和接口一起改一下', url,
-    channel: gitlabChannel(true, iid, undefined, url, {}, repo === 'web' ? { id: 'web', project } : undefined),
+    channel: gitlabChannel(true, iid, undefined, url, fields.react ?? {}, repo === 'web' ? { id: 'web', project } : undefined),
     ...fields.addressed ? { addressed: fields.addressed } : {},
     meta: { iid, isMr: true, kind: 'mr', ...repo === 'web' ? { repoId: 'web' } : {} } }
 }
@@ -222,6 +224,32 @@ async function startGitlabRuntime(options: RuntimeOptions = {}) {
   return { runtime, ctx, directory, agents, tools, sections, deliveries, injections, routes, gitlabCalls, delivered, relays, noticesOf, runTool, route, envOf, promptOf, stop }
 }
 type Host = Awaited<ReturnType<typeof startGitlabRuntime>>
+interface TrackedAward { id: number; name: string; user: { username: string } }
+/**
+ * Answers GitLab award emoji requests under `endpoint` (a project path) for the agent account, tracking the reactions it
+ * holds: a POST adds one, a DELETE under `<endpoint>/<id>` removes it, and a paginated GET lists them.
+ */
+function trackAwards(h: Host, endpoint: string): TrackedAward[] {
+  const awards: TrackedAward[] = []
+  let next = 1
+  h.routes.set(endpoint, (args: string[]) => {
+    if (!args.includes('POST')) return awards
+    const name = args[args.indexOf('-f') + 1]?.slice('name='.length) ?? ''
+    const award = { id: next++, name, user: { username: 'agent-bot' } }
+    awards.push(award)
+    return award
+  })
+  for (let id = 1; id <= 10; id++) {
+    h.routes.set(`${endpoint}/${id}`, (args: string[]) => {
+      if (args.includes('DELETE')) {
+        const at = awards.findIndex(item => item.id === id)
+        if (at >= 0) awards.splice(at, 1)
+      }
+      return {}
+    })
+  }
+  return awards
+}
 
 let h: Host
 beforeEach(async () => { h = await startGitlabRuntime() })
@@ -609,5 +637,79 @@ describe('a repo-bound GitLab source', () => {
     // The source channels are GitLab's, which show merges themselves; no chat termination notice is sent.
     expect(h.runtime.store.receipts.waiting()).toEqual([])
     expect(vi.mocked(Commands.prototype.lark).mock.calls.filter(call => JSON.stringify(call).includes('已合并'))).toHaveLength(0)
+  })
+})
+
+describe('GitLab completion reactions', () => {
+  it('replaces every acknowledgement of a single ticket with ✅ on ready, and not on progress', async () => {
+    const trigger = mrTrigger('web', 12, { addressed: 'mention', text: '请把接口改成新的分页方式', react: { description: 'true' } })
+    const url = 'https://gitlab.example.com/acme/web/-/merge_requests/12'
+    const awards = trackAwards(h, 'projects/43/merge_requests/12/award_emoji')
+    const followupAwards = trackAwards(h, 'projects/43/merge_requests/12/notes/99/award_emoji')
+    h.runtime.receive(trigger); await h.runtime.idle()
+    const routed = await h.route({ kind: 'accept', trigger_id: trigger.id, title: '改接口分页', worktree_name: 'page-api', acknowledgement: '收到。',
+      repos: [{ repo_id: 'web', role: 'change' }] })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    const ticketId = (routed.ticket as { ticket_id: string }).ticket_id
+    const ackId = key('ack', trigger.id)
+    expect(h.runtime.store.receipts.get(ackId)).toMatchObject({ ticketId, kind: 'acknowledgement', status: 'sent' })
+    expect(awards.map(item => item.name)).toEqual(['eyes'])
+    // A second acknowledgement on the same ticket is replaced together with the first once the work is ready.
+    const followup: Trigger = { id: key('gitlab-note', 'web:mr:12', '99'), source: 'gitlab', threads: [{ source: 'gitlab', id: 'web:mr:12' }],
+      actor: { source: 'gitlab', id: 'alice' }, human: true, at: '2026-09-09T00:00:09Z', text: '也请看看边界情况', url: `${url}#note_99`,
+      channel: gitlabChannel(true, 12, 'discussionabc', `${url}#note_99`, { note: '99' }, { id: 'web', project: 'acme/web' }),
+      meta: { iid: 12, isMr: true, kind: 'note', noteId: 99, discussionId: 'discussionabc', repoId: 'web' } }
+    h.runtime.receive(followup); await h.runtime.idle()
+    const followupAck = h.runtime.engine.reply({ purpose: 'acknowledgement', ticketId, triggerId: followup.id, text: '收到，继续看边界。' })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    expect(h.runtime.store.receipts.get(followupAck.id)).toMatchObject({ ticketId, kind: 'acknowledgement', status: 'sent' })
+    expect(followupAwards.map(item => item.name)).toEqual(['eyes'])
+    // A progress report is not completion.
+    await h.runTool(`worker-${ticketId}`, 'orchestrator_report', { state: 'progress', summary: '等 CI' })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    expect(h.runtime.store.receipts.forTicket(ticketId).filter(item => item.kind === 'completion')).toEqual([])
+    expect(awards.map(item => item.name)).toEqual(['eyes'])
+    expect(followupAwards.map(item => item.name)).toEqual(['eyes'])
+    // ready completes the ticket and leaves ✅ in place of the account's 👀 on both targets.
+    await h.runTool(`worker-${ticketId}`, 'orchestrator_report', { state: 'ready', summary: '改好了' })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    expect(h.runtime.store.tickets.get(ticketId)!.ended).toMatchObject({ outcome: 'completed' })
+    const completions = h.runtime.store.receipts.forTicket(ticketId).filter(item => item.kind === 'completion')
+    expect(completions).toHaveLength(2)
+    expect(completions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: key('done', ackId), kind: 'completion', ticketId, status: 'sent' }),
+      expect.objectContaining({ id: key('done', followupAck.id), kind: 'completion', ticketId, status: 'sent' })]))
+    expect(awards.map(item => item.name)).toEqual([DONE_EMOJI])
+    expect(followupAwards.map(item => item.name)).toEqual([DONE_EMOJI])
+  })
+
+  it('waits until every member of a requirement group is ready before replacing the primary\'s acknowledgement', async () => {
+    const trigger = mrTrigger('web', 12, { addressed: 'mention', text: '请把接口改成新的分页方式', react: { description: 'true' } })
+    const awards = trackAwards(h, 'projects/43/merge_requests/12/award_emoji')
+    h.runtime.receive(trigger); await h.runtime.idle()
+    const routed = await h.route({ kind: 'accept', trigger_id: trigger.id, title: '改接口分页', worktree_name: 'page-api', acknowledgement: '收到。',
+      repos: [{ repo_id: 'proto', role: 'change' }] })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    const group = routed.group as { group_id: string; repositories: { repo_id: string; ticket_id: string }[] }
+    const [webId, protoId] = group.repositories.map(entry => entry.ticket_id) as [string, string]
+    const ackId = key('ack', trigger.id)
+    const completions = () => h.runtime.store.receipts.forTicket(webId).filter(item => item.kind === 'completion')
+    expect(h.runtime.store.receipts.get(ackId)).toMatchObject({ ticketId: webId, kind: 'acknowledgement', status: 'sent' })
+    expect(awards.map(item => item.name)).toEqual(['eyes'])
+    // The primary context ticket finishes first; the peer is still working, so the acknowledgement stays 👀.
+    await h.runTool(`worker-${webId}`, 'orchestrator_report', { state: 'ready', summary: '接口无需改动，已确认兼容' })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    expect(h.runtime.store.tickets.get(webId)!.ended).toMatchObject({ outcome: 'completed' })
+    expect(completions()).toEqual([])
+    expect(awards.map(item => item.name)).toEqual(['eyes'])
+    // When the last member reports ready, the primary's acknowledgement becomes ✅ even though its MR is not merged yet.
+    const proto = h.runtime.store.tickets.get(protoId)!
+    h.routes.set('projects/44/merge_requests/7', agentMr(44, 'acme/proto', 7, `agent/${proto.execution!.name}`))
+    expect(await h.runTool(`worker-${protoId}`, 'orchestrator_report', { state: 'ready', summary: 'proto 已更新', mr_number: 7 }))
+      .toMatchObject({ reported: true })
+    await h.runtime.idle(); await h.runtime.sendReplies(); await h.runtime.idle()
+    expect(h.runtime.store.groups.get(group.group_id)!.ended).toBeUndefined()
+    expect(completions()).toEqual([expect.objectContaining({ id: key('done', ackId), kind: 'completion', ticketId: webId, status: 'sent' })])
+    expect(awards.map(item => item.name)).toEqual([DONE_EMOJI])
   })
 })

@@ -134,6 +134,8 @@ it('tells GitLab Sessions how to choose repositories and work in a requirement g
   const team = forgeTexts('gitlab').teamDefaults
   expect(team.communication).toContain('requirement group')
   expect(team.communication).toContain('web!12')
+  expect(team.communication).toContain('replaces its 👀 with ✅')
+  expect(team.communication).toContain('not that the MR has merged')
   expect(team.delivery).toContain('$DSH_SUPERAGENT_GROUP_DIR')
   expect(team.scope).toContain('requirement group')
 })

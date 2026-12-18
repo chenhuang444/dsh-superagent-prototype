@@ -259,6 +259,8 @@ export class Store implements Repositories {
   /** Outbox message receipts for channel delivery; only `Outbox` writes to `receipts`. */
   readonly receipts = {
     get: (id: string): Receipt | undefined => this.values<Receipt>('SELECT value FROM outbox WHERE id = ?', id)[0],
+    /** All message receipts of a ticket, oldest first. */
+    forTicket: (ticketId: string): Receipt[] => this.values<Receipt>("SELECT value FROM outbox WHERE value ->> '$.ticketId' = ? ORDER BY rowid", ticketId),
     /** Pending message receipts, oldest first. */
     waiting: (): Receipt[] => this.values("SELECT value FROM outbox WHERE value ->> '$.status' = 'pending' ORDER BY rowid"),
     /** True if an earlier message for the same ticket and conversation is still pending with fewer than `failures` consecutive failed `reply` effect attempts. */
