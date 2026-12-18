@@ -41,11 +41,26 @@ export function EvalStatus({ filter, window, paused }: { filter: DecisionFilter;
 
 type Rule = Settings['policy']['rules'][number]
 const RULE_KINDS = ['change', 'answer'] as const
-function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: {
-  rule: Rule; expanded: boolean; onToggle: () => void; onChange: (rule: Rule) => void; onDuplicate: () => void; onRemove: () => void
+/** One Source kind a rule may apply to, with its localized title; a rule without `sources` applies to every Source. */
+interface SourceOption { kind: string; label: string }
+function RuleRow({ rule, sources, expanded, onToggle, onChange, onDuplicate, onRemove }: {
+  rule: Rule; sources: readonly SourceOption[]; expanded: boolean; onToggle: () => void; onChange: (rule: Rule) => void; onDuplicate: () => void; onRemove: () => void
 }) {
   const { t } = usePanel()
   const name = rule.name.trim() || t('newRule')
+  // A kind no installed Source names stays visible and checked, so choosing another Source never drops it.
+  const known = new Set(sources.map(source => source.kind))
+  const options = [...sources, ...[...new Set(rule.sources ?? [])].filter(kind => !known.has(kind)).map(kind => ({ kind,
+    label: valueLabel(t, 'source', kind) }))]
+  const chosen = new Set(rule.sources ?? [])
+  const toggleSource = (kind: string, checked: boolean) => {
+    const next = new Set(chosen)
+    if (checked) next.add(kind); else next.delete(kind)
+    const ordered = options.map(option => option.kind).filter(item => next.has(item))
+    const { sources: _sources, ...rest } = rule
+    // No Source picked means the rule applies to every Source, stored by leaving `sources` off.
+    onChange(ordered.length ? { ...rest, sources: ordered } : rest)
+  }
   return <li className="dt-rule">
     <DisclosureRow icon={<span className="dt-rule-dot" data-enabled={rule.enabled
       || undefined} />} title={name} open={expanded} onToggle={onToggle}
@@ -64,6 +79,15 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
             onChange(event.target.checked ? { ...rest, matchIsRequest: true } : rest) }} />
           {t('ruleMatchIsRequest')}<InfoTip text={t('ruleMatchIsRequestHint')} />
         </label>}
+        <Field label={t('ruleSources')} hint={t('ruleSourcesHint')}>
+          <div className="dt-actions" role="group" aria-label={t('ruleSources')}>
+            {options.map(option => <label key={option.kind} className="dt-check">
+              <input type="checkbox" checked={chosen.has(option.kind)} aria-label={`${t('ruleSources')} · ${option.label}`}
+                onChange={event => toggleSource(option.kind, event.target.checked)} />
+              {option.label}
+            </label>)}
+          </div>
+        </Field>
         <Field label={t('ruleInstruction')}>
           <textarea className="dt-textarea" rows={4} required maxLength={LIMITS.ruleInstruction} value={rule.instruction}
             placeholder={t('ruleInstructionPlaceholder')}
@@ -81,9 +105,13 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
 }
 
 // The fields a default rule fixes; whether a rule is on stays the team's choice, so a reset keeps it.
-const DEFAULT_FIELDS = ['name', 'kind', 'matchIsRequest', 'instruction'] as const
-const fieldOf = (rule: Rule, key: typeof DEFAULT_FIELDS[number]) => key === 'kind' ? rule.kind ?? 'change'
-  : key === 'matchIsRequest' ? !!rule.matchIsRequest : rule[key]
+const DEFAULT_FIELDS = ['name', 'kind', 'matchIsRequest', 'instruction', 'sources'] as const
+/** A rule's Sources as a stable key: no Source picked and an empty list both mean every Source. */
+const sourcesOf = (rule: Rule): string => [...new Set(rule.sources ?? [])].sort().join(' ')
+const fieldOf = (rule: Rule, key: typeof DEFAULT_FIELDS[number]): string => key === 'kind' ? rule.kind ?? 'change'
+  : key === 'matchIsRequest' ? String(!!rule.matchIsRequest)
+  : key === 'sources' ? sourcesOf(rule)
+  : String(rule[key])
 const differing = (rule: Rule, preset: Rule) => DEFAULT_FIELDS.filter(key => fieldOf(rule, key) !== fieldOf(preset, key))
 /** Offers each built-in rule: to add it when no rule has its id, or to reset that rule to it when they differ. */
 function DefaultRules({ rules, defaults, onAdd, onReset }: {
@@ -188,6 +216,9 @@ function PolicyBlock() {
   const policy = draft.value
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const parts = sources.filter(source => source.installed && source.policy)
+  // Rule Sources are Source kinds: every installed Source is offered, in the settings' own order.
+  const sourceOptions = [...new Map(sources.filter(source => source.installed).map(source => [source.kind,
+    localized(t, source.title)])).entries()].map(([kind, label]) => ({ kind, label }))
   const [tab, setTab] = useState<string>()
   const current = parts.find(source => source.id === tab) ?? parts[0]
   const edit = (next: Partial<typeof policy>) => draft.edit({ ...policy, ...next })
@@ -215,7 +246,7 @@ function PolicyBlock() {
           onReset={preset => edit({ rules: policy.rules.map(rule => rule.id === preset.id ? { ...preset, enabled: rule.enabled } : rule) })} /> : null}
         <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={add}>{t('addRule')}</Button></span>}>
         {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
-          expanded={expanded.has(rule.id)}
+          sources={sourceOptions} expanded={expanded.has(rule.id)}
           onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next
             : item) })}
           onDuplicate={() => insert({ ...rule, id: crypto.randomUUID(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },

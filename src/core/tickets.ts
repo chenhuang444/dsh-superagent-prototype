@@ -1,8 +1,8 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { groupOutcome, latestAssignment, latestReport, liveTicket, normalizeRepos, readUntil, runningAssignment, settled, threadKey, ticketRepoId,
-  tierLabel, waitsForPerson } from './model.ts'
+import { groupOutcome, latestAssignment, latestReport, liveTicket, normalizeRepos, readUntil, resumesTicket, runningAssignment, settled, threadKey,
+  ticketRepoId, tierLabel, waitsForPerson } from './model.ts'
 import type { Assignment, ChannelRef, Evaluation, ExecutionTier, Follow, Group, Mandate, PolicyEffect, RepoTarget, ThreadRef, Ticket, TicketEndBy,
   TicketInput, TicketOutcome, Trigger, TriggerDisposition } from './model.ts'
 import type { AssessmentOutcome } from './ports.ts'
@@ -159,7 +159,8 @@ export class Tickets extends EnginePart {
   }
   /**
    * The Trigger to attach to a ticket, once the ticket may take it.
-   * @throws UserError when the trigger or ticket is unknown, a ticket's worker still decides the trigger, a person stopped the ticket, or an ended ticket's Mandate no longer revalidates.
+   * @throws UserError when the trigger or ticket is unknown, a ticket's worker still decides the trigger, a person stopped the ticket,
+   * the ticket's review merged or closed and the message does not address the agent, or an ended ticket's Mandate no longer revalidates.
    */
   attachable(ticketId: string, triggerId: string): Trigger {
     const trigger = this.repo.triggers.get(triggerId)
@@ -168,6 +169,8 @@ export class Tickets extends EnginePart {
     this.leftToWorkers(trigger)
     const current = this.require(ticketId)
     if (current.ended?.by === 'human') throw new UserError('ticketStopped')
+    // An unaddressed message does not resume a ticket whose review merged or closed: accept new work instead.
+    if (!liveTicket(current) && trigger.human && !resumesTicket(current, trigger)) throw new UserError('reviewClosedUnaddressed')
     if (!liveTicket(current) && !this.policy().revalidate(current.mandate)) throw new UserError('mandateRevoked')
     return trigger
   }
@@ -304,7 +307,8 @@ export class Tickets extends EnginePart {
   /**
    * Resume an ended ticket under its unchanged Mandate when a person's message on one of its Threads waits for it: no Eval
    * and no Decision, since nothing new is authorized. One whose Mandate the current Policy no longer holds stays ended and
-   * takes nothing (see `refuse`). While processing is paused the message waits, and the first pass after the pause resumes
+   * takes nothing (see `refuse`), and a message that does not address the agent resumes no ticket whose review merged or
+   * closed (see `resumesTicket`). While processing is paused the message waits, and the first pass after the pause resumes
    * the ticket under the Policy then. Reads the ticket afresh, so it is idempotent and leaves an already-resumed ticket alone.
    */
   wake(ticketId: string): void {
@@ -314,7 +318,15 @@ export class Tickets extends EnginePart {
     if (policy.paused) return
     if (!policy.revalidate(ticket.mandate)) { this.refuse(ticket); return }
     // Only a human's message resumes an ended ticket; bot/CI triggers wait alongside inputs from before the ticket ended.
-    const first = ticket.undelivered.map(id => ticket.inputs.find(input => input.id === id)).find(input => input?.kind === 'trigger' && input.human)
+    const waiting = ticket.undelivered.flatMap(id => {
+      const input = ticket.inputs.find(item => item.id === id)
+      if (input?.kind !== 'trigger' || !input.human) return []
+      const trigger = this.repo.triggers.get(input.triggerId)
+      return trigger ? [{ input, trigger }] : []
+    })
+    // A message that does not resume the ticket, such as an unaddressed one on a merged or closed review, leaves the first
+    // one that does to resume it; the rest wait as Inputs of the resumed assignment, as any message that waited does.
+    const first = waiting.find(({ trigger }) => resumesTicket(ticket, trigger))?.input
     if (first?.kind !== 'trigger') return
     const at = this.now()
     delete ticket.ended; ticket.updatedAt = at

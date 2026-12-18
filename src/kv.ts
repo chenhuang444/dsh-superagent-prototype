@@ -72,11 +72,13 @@ export const KV = {
    */
   /**
    * Gerrit Source: per-repository `after:` cursor; host-mediated upload records binding a ticket and repository to its
-   * change, Change-Id and patch-set; and tags already seen on a change (unused when Trigger IDs suffice).
+   * change, Change-Id and patch-set; tags already seen on a change (unused when Trigger IDs suffice); and the time the
+   * `observeComments` switch took effect, so ordinary comments from before it are not replayed.
    */
   gerrit: { cursor: family<string, [repo: string]>('gerrit-cursor:'),
     upload: family<GerritUploadRecord, [ticket: string, repo: string]>('gerrit-upload:'),
-    written: family<true, [change: number, message: string]>('gerrit-written:') },
+    written: family<true, [change: number, message: string]>('gerrit-written:'),
+    observeComments: record<string>('gerrit-observe-comments') },
   /**
    * Meego Source: work items it has seen in scope; scope targets (a view's link, `todo`) whose items it took as the baseline;
    * per-work-item comment cursor (epoch milliseconds); the spaces it resolved (simple name and name); the markers of comments

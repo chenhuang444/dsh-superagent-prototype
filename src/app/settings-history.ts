@@ -7,6 +7,7 @@ import type { Store, SettingsVersion } from './store.ts'
 type SourceSettings = SettingsVersion['settings']['sources'][string]
 /** Change codes localized by the web panel as `change.<code>`. */
 export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction' | 'ruleKind' | 'ruleMatchIsRequest' | 'ruleEnabled' | 'ruleDisabled' | 'ruleRemoved'
+  | 'ruleSources'
   | 'sourceEnabled' | 'sourceDisabled' | 'sourceField' | 'sourceRowsAdded' | 'sourceRowsRemoved' | 'sourceRowsChanged' | 'sourceAdmission'
   | 'mode' | 'timeout' | 'evalModel' | 'executorModel' | 'executorTiers' | 'maxWorkers' | 'paused' | 'resumed' | 'executionDirectory' | 'prepareCommand'
   | 'cleanupCommand' | 'retentionDays' | 'blockedCommands' | 'evalTools' | 'executorTools'
@@ -44,6 +45,9 @@ function sourceChanges(id: string, before: SourceSettings | undefined, after: So
   const fill = (value: SourceSettings | undefined) => kind ? kind.schema.parse(value?.config ?? {}) : value?.config ?? {}
   return [...changes, ...fieldChanges(id, kind?.fields ?? [], fill(before), fill(after))]
 }
+/** A rule's Sources compared as a set; an absent or empty list means every Source. */
+const sourcesKey = (rule: SettingsVersion['settings']['policy']['rules'][number]): string =>
+  [...new Set(rule.sources ?? [])].sort().join(' ')
 function settingsChanges(before: SettingsVersion['settings'], after: SettingsVersion['settings'], sources: SourceRegistry): SettingsChange[] {
   const changes: SettingsChange[] = []
   for (const rule of after.policy.rules) {
@@ -53,6 +57,8 @@ function settingsChanges(before: SettingsVersion['settings'], after: SettingsVer
     if (old.instruction !== rule.instruction) changes.push({ code: 'ruleInstruction', name: rule.name })
     if ((old.kind ?? 'change') !== (rule.kind ?? 'change')) changes.push({ code: 'ruleKind', name: rule.name })
     if (!!old.matchIsRequest !== !!rule.matchIsRequest) changes.push({ code: 'ruleMatchIsRequest', name: rule.name, to: !!rule.matchIsRequest })
+    if (sourcesKey(old) !== sourcesKey(rule)) changes.push({ code: 'ruleSources', name: rule.name,
+      from: (old.sources ?? []).join(' '), to: (rule.sources ?? []).join(' ') })
     if (old.enabled !== rule.enabled) changes.push({ code: rule.enabled ? 'ruleEnabled' : 'ruleDisabled', name: rule.name })
   }
   for (const rule of before.policy.rules) if (!after.policy.rules.some(item => item.id === rule.id)) changes.push({ code: 'ruleRemoved', name: rule.name })

@@ -142,8 +142,9 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
   // Votes and label changes never wake; merge/abandon ends the ticket.
   expect(text('orchestrator')).toContain('A Gerrit change ends its ticket when a person submits or abandons it')
   expect(text('subscriptions')).toContain('A verified change submission ends the bound tickets as merged, and an abandonment ends them as closed')
-  expect(worker).toContain('pure votes and label changes never wake you')
-  expect(worker).toContain('only explicitly addressed comments reach you')
+  expect(worker).toContain('pure votes, label changes and system messages never wake you')
+  expect(worker).toContain('addressed comments always reach you')
+  expect(worker).toContain('ordinary human comments may reach you as follow-ups')
   expect(skill).toContain('it ends as closed')
   expect(skill).toContain('the ticket ends as merged')
 
@@ -161,7 +162,7 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
     expect(content, name).toContain('since pure votes and label changes never wake the agent')
   }
   expect(skill).toContain('labels?')
-  expect(worker).toContain("read current votes and approvals in the change summary's `labels`")
+  expect(worker).toContain("Read current votes and approvals in the change summary's `labels`")
   expect(work).toContain("read the change summary's `labels`")
   expect(communication).toContain("read the summary's `labels`, messages and comments")
   expect(subscriptions).toContain("the change summary's `labels` lists the current votes")
@@ -170,12 +171,12 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
 it('tells personal and dedicated Gerrit Sessions who addresses them and who signs their comments', () => {
   const worker = text('worker'), communication = text('team/communication'), skill = SKILL_BODY
 
-  // Personal: line-start agent: only; @account is for the person; ordinary comments on the agent's own change still need it.
+  // Personal: line-start agent: only; @account is for the person; ordinary comments may reach the agent when observed.
   const personal = paragraph(worker, 'When $DSH_SUPERAGENT_GERRIT_IDENTITY is personal')
   expect(personal).toContain('$DSH_SUPERAGENT_GERRIT_TRIGGER:')
   expect(personal).toContain('`agent:` by default')
   expect(personal).toContain('only @mentions the account is for the person')
-  expect(personal).toContain('Even an ordinary comment on your own change needs that trigger')
+  expect(personal).toContain('When the deployment receives ordinary comments, an ordinary human comment or change message on your change can also reach you without that trigger')
   // Everything the host posts is signed under personal; the prefix and footer are outbound only and never in commit messages.
   const signing = paragraph(worker, 'The host signs every comment and reply it posts on a change')
   expect(signing).toContain('[superagent]')
@@ -197,15 +198,55 @@ it('tells personal and dedicated Gerrit Sessions who addresses them and who sign
   expect(commSigning).toContain('outbound signatures only')
   expect(commSigning).toContain('never put either in commit messages or change descriptions')
   const commTriggers = paragraph(communication, "A person's addressed comment wakes you")
-  expect(commTriggers).toContain('ordinary comment on your own change still needs the trigger')
-  expect(commTriggers).toContain('Pure votes, label changes and unaddressed comments do not wake you')
+  expect(commTriggers).toContain('under personal identity a message that only mentions the account is for the person')
+  expect(commTriggers).toContain('ordinary human comment or change message on your change can also reach you as a follow-up')
+  expect(commTriggers).toContain('Pure votes, label changes and system messages never wake you')
+  expect(commTriggers).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
 
   // The skill says the same.
   expect(skill).toContain('`agent:` by default')
   expect(skill).toContain('`[superagent]`')
   expect(skill).toContain('Under dedicated identity')
   expect(skill).toContain('neither `[superagent]` nor the footer')
-  expect(skill).toContain('only explicitly addressed comments do')
+  expect(skill).toContain('addressed comments always do')
+  expect(skill).toContain('ordinary human comments may reach you as follow-ups when the deployment receives them')
+  expect(skill).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
+})
+
+it('tells Gerrit Sessions how ordinary comments, owner-only comments, merged or closed tickets and applicable rules behave', () => {
+  const admission = text('admission'), orchestrator = text('orchestrator'), subscriptions = text('subscriptions'), worker = text('worker')
+  const work = text('work'), dispatch = text('dispatch'), communication = text('team/communication'), skill = SKILL_BODY
+
+  // Rules are judged per candidate Source and the payload names them; an unaddressed candidate can qualify under a rule.
+  expect(admission).toContain("enabled rules that apply to the candidate's Source")
+  expect(admission).toContain('orchestrator_eval returns as its rules list')
+  expect(admission).toContain("Return rule_assessments with exactly one entry for every enabled rule that applies to the candidate's Source (the rules list from orchestrator_eval)")
+  expect(admission).toContain('Judge an unaddressed candidate')
+  expect(dispatch).toContain('no enabled rule that applies to its Source')
+  // Ordinary comments become candidates/follow-ups only when the deployment receives them; pure votes, labels and system messages never do.
+  expect(admission).toContain('when the deployment receives ordinary comments, an ordinary human change message or inline comment can also become an inferred candidate')
+  expect(admission).toContain('Pure votes, label changes, system messages and comments meant only for the operator account')
+  expect(orchestrator).toContain('When the deployment receives ordinary comments')
+  expect(subscriptions).toContain('When the deployment receives ordinary comments')
+  expect(subscriptions).toContain("an unaddressed comment on a thread whose tickets all ended merged or closed is no follow-up")
+  expect(worker).toContain('when the deployment receives ordinary comments')
+  expect(work).toContain('when the deployment receives ordinary comments')
+  expect(dispatch).toContain('when the deployment receives ordinary comments')
+  // Owner-only comments stay with the operator unless the agent has joined the change.
+  expect(admission).toContain('comments meant only for the operator account (unless the agent has joined the change)')
+  expect(orchestrator).toContain('a comment that only mentions the account stays with the person unless the agent has joined the change')
+  expect(subscriptions).toContain('A comment that only @mentions the account under personal identity is for the person unless the agent has joined the change')
+  expect(worker).toContain('a message that only @mentions the account is for the person, not for you')
+  expect(communication).toContain('a comment that only @mentions it stays with the person unless the agent has joined the change')
+  expect(skill).toContain('unless the agent has joined the change')
+  // Unaddressed comments never resume merged or abandoned changes; addressed ones do.
+  expect(admission).toContain('An unaddressed message does not resume a ticket whose change merged or was abandoned')
+  expect(orchestrator).toContain('an unaddressed comment does not resume a ticket whose change merged or was abandoned')
+  expect(subscriptions).toContain("a merged or closed ticket's unaddressed comment is assessed as an ordinary candidate")
+  expect(worker).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
+  expect(work).toContain('an unaddressed comment resumes only an ended ticket whose change did not merge or close')
+  expect(dispatch).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
+  expect(skill).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
 })
 
 it('tells Gerrit Sessions how to work in a requirement group and who submits changes', () => {

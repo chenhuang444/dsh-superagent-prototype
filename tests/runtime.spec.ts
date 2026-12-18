@@ -273,9 +273,9 @@ it('assesses a proactive observation in the orchestrator Session and creates the
   expect(candidate).toMatchObject({ kind: 'candidate', strength: 'inferred', mode: 'observe', next_action: expect.stringContaining('orchestrator_eval') })
   vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_3', chat_id: CHAT }] })
   const details = await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
-  // The rules are in the main Session's Policy section; the context names the Policy version it was built from.
-  expect(details).not.toHaveProperty('rules')
-  expect(details).toMatchObject({ trigger_id: trigger.id, strength: 'inferred', policy_version: policyVersion(runtime.store.settings()), thread: expect.objectContaining({ complete: true, loaded_messages: 0 }) })
+  // The payload names the enabled rules that apply to the candidate's Source (Feishu here); the Policy section has their text.
+  expect(details).toMatchObject({ trigger_id: trigger.id, strength: 'inferred', rules: ['copy', 'visual'],
+    policy_version: policyVersion(runtime.store.settings()), thread: expect.objectContaining({ complete: true, loaded_messages: 0 }) })
   const decision = (id: string) => ({ trigger_id: id, decision: 'accept', title: '文案修订', worktree_name: 'copy-fix', scope: '改副标题', reason: 'explicit copy change', intent_evidence: 'quoted', acknowledgement: '收到，把副标题改成“浏览网页”。',
     rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
     direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'the message names the replacement' } })
@@ -292,6 +292,26 @@ it('assesses a proactive observation in the orchestrator Session and creates the
   expect(ticket.mandate).toMatchObject({ strength: 'inferred', basis: expect.objectContaining({ via: 'admission', rules: ['copy'], observation: { mode: 'auto' } }) })
   expect(runtime.store.replyStatus(key('ack', again.id))).toBeDefined()
   expect(await runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `ticket/${ticket.id}/assignment` })).toMatchObject({ text: expect.stringContaining('Proactively accepted under copy') })
+})
+
+it('judges a proactive candidate on only the enabled rules that apply to its Source, so a code-host rule leaves a Feishu candidate alone', async () => {
+  const policy = runtime.store.settings().policy
+  const rules = policy.rules.map(rule => ['review-fix', 'design-question'].includes(rule.id) ? { ...rule, enabled: true } : rule)
+  await runtime.settings.save('policy', { ...policy, rules }, runtime.store.blockRevision('policy'), 'panel')
+  const trigger = feishu('60', '把副标题改成“浏览网页”', { mentions: [] })
+  await receive(trigger)
+  const candidate = relays(runtime.masterId).find(item => item.kind === 'candidate' && item.trigger_id === trigger.id)!
+  vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_60', chat_id: CHAT }] })
+  const details = await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
+  // review-fix and design-question apply to code-host Sources only: this Feishu candidate judges copy and visual alone.
+  expect(details).toMatchObject({ strength: 'inferred', rules: ['copy', 'visual'] })
+  const decided = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: '文案修订',
+    worktree_name: 'copy-fix', scope: '改副标题', reason: 'explicit copy change', intent_evidence: '"改成浏览网页"', acknowledgement: '收到，把副标题改成“浏览网页”。',
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+    direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'it names the replacement' } })
+  expect(decided).toMatchObject({ decision: 'accept', ticket: { ticket_id: expect.any(String) } })
+  // The candidate's card and Eval payload carry its Source; the policy section still lists every enabled rule's text.
+  expect(candidate).toMatchObject({ kind: 'candidate', strength: 'inferred' })
 })
 
 it('shows an accept the host held for an unsettled direction as blocked, counts it for the day and lets a person evaluate it again', async () => {

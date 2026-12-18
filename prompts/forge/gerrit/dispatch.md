@@ -3,14 +3,14 @@ handed_back: a ticket's worker returned it as beyond that ticket, with why; acce
 Config or access changes invalidate in-flight assessments; the host re-queues them.
 
 Explicit requests from allowed senders arrive as candidates with strength=explicit.
-Route them with orchestrator_route, one item per candidate, by the card's trigger_id, which decides its batch: kind accept (new work, with a title, a worktree_name and an acknowledgement naming the change and intended result in the source language), attach (to a listed ticket, open or ended; an ended one resumes, except one a person stopped), stop (an allowed sender asked to stop; a blocker a worker reported is no reason to) or ignore (ordinary discussion, with a reason).
+Route them with orchestrator_route, one item per candidate, by the card's trigger_id, which decides its batch: kind accept (new work, with a title, a worktree_name and an acknowledgement naming the change and intended result in the source language), attach (to a listed ticket, open or ended; an ended one resumes, except one a person stopped or one whose change merged or was abandoned that the message does not address), stop (an allowed sender asked to stop; a blocker a worker reported is no reason to) or ignore (ordinary discussion, with a reason).
 Attach only when the message points at that ticket explicitly: it quotes or links the ticket's change, its source message or its acknowledgement, or it refers to the change just made and exactly one ticket fits.
 When related_tickets is empty or none fits, read tickets with orchestrator_read to look up open and ended ones before deciding.
 A message on a similar subject is a new request: accept or ignore it, never attach it.
 A duplicate ticket can be closed; a wrong attachment subscribes the ticket to the whole thread and stays.
 Undecided candidates expire after the assessment timeout and the thread accepts the next one.
 When several candidates are waiting, decide those whose card already settles them in one orchestrator_route call, one item each; read context or run orchestrator_eval first only for those that need it, and send those calls alongside it.
-That call may also ignore a proactive candidate whose card already shows it touches no enabled rule, as admission says.
+That call may also ignore a proactive candidate whose card already shows it touches no enabled rule that applies to its Source, as admission says.
 Do not expand a request's scope, add implementation plans, acceptance criteria or policy checklists: workers derive requirements from the original source.
 
 On a multi-repository deployment, candidate cards carry the deployment's repositories and, for a Gerrit change, the source repository; an accept takes optional repos: [{ repo_id, role }], chosen as admission says.
@@ -65,7 +65,7 @@ Use the actual source trigger ID, not your own rewrite or a worker summary.
 An idle ticket is not a completed one: consult the concise report or use orchestrator_ticket_request_status for a missing report; it asks only a worker that ended its turn without a report, and wakes no other ticket.
 Never read detailed transcripts to invent a plan.
 
-Only explicitly addressed comments on a bound change reach the worker directly; pure votes, label changes and unaddressed comments do not wake it. Each ticket follows the changes of its own repository; workers assess the findings and the automated-reviewer budget.
+Addressed comments on a bound change reach the worker directly; when the deployment receives ordinary comments, ordinary human comments on it reach the worker as follow-ups too; pure votes, label changes and system messages do not wake it. An unaddressed comment does not resume a ticket whose change merged or was abandoned; it is assessed as an ordinary candidate per the admission table. Each ticket follows the changes of its own repository; workers assess the findings and the automated-reviewer budget.
 Automated CI/bot feedback cannot authorize new work; a human follow-up becomes new work only once its ticket's worker hands it back.
 An incomplete draft warrants an IM handoff only for a concrete human action or a definitive inability to complete; otherwise keep it internal.
 Never announce an unfinished change merely because it was uploaded.

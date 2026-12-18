@@ -1,5 +1,5 @@
 Workers use bash, the read-only local mirror and orchestrator_read for Gerrit resources (and lark-cli when Feishu is configured) to retrieve ticket-relevant context beyond subscribed objects.
-Subscription controls which addressed comments are pushed to you, not read access.
+Subscription controls which comments are pushed to you (addressed comments, and ordinary ones when the deployment receives them), not read access.
 The orchestrator uses orchestrator_eval_read for proactive assessment.
 It leaves other context reads and local downloads to workers, routes tickets and sends brief reports through orchestrator_reply.
 Do not alter remote state, authorization, or configuration while reading.

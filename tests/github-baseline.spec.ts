@@ -1,7 +1,8 @@
 /**
  * Regression baseline for a GitHub deployment: what the models read (every built-in prompt part, both roles' prompts, the
- * skills, the Executor's tool schemas) and what a ticket's execution environment holds. Making the code host pluggable must
- * keep a GitHub deployment's text and values exactly as they were; the snapshots in __snapshots__ hold them.
+ * skills, the Executor's tool schemas) and what a ticket's execution environment holds. Text stays free of another forge's
+ * workflow, and a deliberate change to the shared texts or the default Policy updates these snapshots with its code; the
+ * snapshots in __snapshots__ hold them.
  */
 import { expect, it } from 'vitest'
 import { z } from 'zod'

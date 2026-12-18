@@ -71,6 +71,10 @@ export const user = (username: string, fields: Record<string, unknown> = {}) =>
   ({ _account_id: 1000000 + username.length, username, name: username, email: `${username}@example.com`, ...fields })
 /** Alice, a human account in the project. */
 export const ALICE = user('alice')
+/** The operator's own account as a personal-identity Gerrit configuration: alice (account id 1000005 in the fixture). */
+export const personalGerrit = (overrides: Partial<GerritAccount> = {}): GerritAccount =>
+  testGerrit({ identity: 'personal', login: 'alice', accountId: ALICE._account_id, email: 'alice@example.com', emails: ['alice@example.com'],
+    serviceUser: false, ...overrides })
 /** The agent's service account as Gerrit reports it (with the SERVICE_USER tag). */
 export const agentAccount = (fields: Record<string, unknown> = {}) =>
   ({ _account_id: AGENT.accountId, username: AGENT.login, name: 'Agent Bot', email: AGENT.email, tags: ['SERVICE_USER'], ...fields })

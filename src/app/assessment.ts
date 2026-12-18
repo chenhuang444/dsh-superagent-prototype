@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
 import { reasonText, threadKey, type Assessor, type AssessmentOutcome, type Candidate, type EngineForMainSession,
   type Trigger } from '../core/index.ts'
-import { AdmissionDirectionSchema, RuleAssessmentSchema, assessmentOutcome, directionAllowed, type Settings } from '../policy.ts'
+import { AdmissionDirectionSchema, RuleAssessmentSchema, assessmentOutcome, directionAllowed, enabledRules, type Settings } from '../policy.ts'
 import { checkedImText } from '../infra/text.ts'
 import type { Commands } from '../infra/commands.ts'
 import { repoOf, type Deployment } from '../deployment.ts'
@@ -217,6 +217,8 @@ export class MasterAssessor implements Assessor {
     return { trigger_id: trigger.id, strength: candidate.strength, mode: settings.eval.mode,
       source: { kind: trigger.source, actor: trigger.actor.id, thread: threadKey(trigger.threads[0]!), ...(trigger.url
         ? { url: trigger.url } : {}) },
+      // The enabled rules that apply to this candidate's Source: the main Session judges exactly these, not rules of other Sources.
+      rules: enabledRules(settings, trigger.source).map(rule => rule.id),
       ...repositoriesPayload(this.host.deployment.repos, sourceRepoOf(trigger)),
       ...cut(trigger.text, TRIGGER_CHARS), ...imageIds(source?.messageId ?? '', trigger.text),
       ...others.length ? { batch: others.map(item => {
@@ -286,7 +288,7 @@ export class MasterAssessor implements Assessor {
     signal?.throwIfAborted()
     // The declared repositories are normalized here, against the deployment's catalog and the trigger's own repository.
     const repos = resolveRepos(this.host.deployment, result.repos as readonly RequestedRepo[] | undefined, sourceRepoOf(trigger))
-    let outcome: AssessmentOutcome = assessmentOutcome({ ...result, repos }, this.host.settings(), candidate.strength)
+    let outcome: AssessmentOutcome = assessmentOutcome({ ...result, repos }, this.host.settings(), candidate.strength, trigger.source)
     if (outcome.kind === 'accept' && outcome.acknowledgement) outcome = { ...outcome, acknowledgement: checkedImText(outcome.acknowledgement) }
     const decision = this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
     return { state: decision.kind, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}),

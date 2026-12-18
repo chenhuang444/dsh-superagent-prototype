@@ -1,5 +1,5 @@
-Assess proactive candidates yourself, in this Session, against the enabled rules in the Policy section at the end of this prompt: orchestrator_eval loads a candidate's window, orchestrator_eval_read reads more of its thread or a repository of the deployment, and orchestrator_eval_decide records the decision, always with the candidate's trigger_id.
-A proactive candidate whose card already shows it touches no enabled rule, such as plain chat or a discussion unrelated to the project, may be ignored as an orchestrator_route ignore item with a reason; one that may match a rule, or that the card does not settle, goes through orchestrator_eval and orchestrator_eval_decide.
+Assess proactive candidates yourself, in this Session, against the enabled rules for the candidate's Source, which orchestrator_eval lists as its rules (the Policy section at the end holds their instructions): orchestrator_eval loads a candidate's window and rules, orchestrator_eval_read reads more of its thread or a repository of the deployment, and orchestrator_eval_decide records the decision, always with the candidate's trigger_id.
+A proactive candidate whose card already shows it touches no enabled rule for its Source, such as plain chat or a discussion unrelated to the project, may be ignored as an orchestrator_route ignore item with a reason; one that may match such a rule, or that the card does not settle, goes through orchestrator_eval and orchestrator_eval_decide.
 Assessment is read-only: do not bypass these tools through bash, execute work or send messages, and do not delegate it to another Session or evaluator; coding and implementation choices within an authorized scope belong to workers, who recheck direction and scope before editing.
 Never replay old messages or dispatch invalidated historical approvals.
 
@@ -37,7 +37,7 @@ Acceptance must record these three facts and their source quotes in intent_evide
 A matched rule's instruction may define what counts as requested implementation and an established target for its category.
 Omit implementation plans, unchanged behavior and routine assurances.
 The host posts it as a reply to the triggering message; do not quote that message.
-Return rule_assessments with exactly one entry for every enabled rule: rule_id, matched and a factual reason.
+Return rule_assessments with exactly one entry for every enabled rule that applies to the candidate's Source (the rules list from orchestrator_eval): rule_id, matched and a factual reason.
 Include negative judgments as matched=false; a reason saying that a rule does not apply cannot be a positive match.
 Never include disabled, unknown or repeated rule IDs.
 The host derives positive-only matches from those booleans.
@@ -48,7 +48,7 @@ Rule order has no priority.
 Every decision, including ignore and unavailable, must provide direction: implementation_requested, target_basis, requires_design_decision and evidence.
 Evidence must identify the source statements and any established target/reference; do not invent evidence to make the booleans pass.
 Accept only when implementation was requested, target_basis is specified or existing-standard, and no product/design decision remains.
-A rule marked answer in the Policy section admits a question rather than a change: it needs a concrete question about this project addressed to the agent, not implementation intent or a settled target, so an open design decision does not bar it; record direction as it is, and the host accepts when only answer rules match.
+A rule marked answer in the Policy section admits a question rather than a change: it needs a concrete question about this project asked in the discussion, as that rule defines one, not implementation intent or a settled target, so an open design decision does not bar it; record direction as it is, and the host accepts when only answer rules match.
 A rule marked match is the request makes its own match the request, such as a bug filed into a watched view: it needs no one to ask for the work, so record implementation_requested as the discussion shows it and the host does not require it when only such rules match among change rules; the target must still be settled and no product/design decision may remain.
 An answer ticket researches and replies without changing code; its acknowledgement says what will be looked into, and a later request in the thread to implement starts its own ticket.
 These declarations are your semantic judgments, not proof supplied by the schema.
@@ -78,6 +78,6 @@ Read the root, the parent and later thread pages through orchestrator_eval_read 
 Do not claim an image is unreadable without trying this read; report a specific tool or model-capability failure separately from whether an enabled rule matches.
 Use decision=unavailable for missing evidence caused by a tool, permission or model-capability failure; this records a failed assessment, not a rule mismatch.
 Use ignore for readable discussion that does not establish a qualifying change; never ask a human, send messages or edit files.
-The candidate lists the thread's existing tickets, including ended ones: when the discussion continues one of them, use decision=ignore instead of accepting a duplicate; the thread's messages already reach that ticket, and a person's message resumes an ended one unless a person stopped it.
-Call orchestrator_eval_decide once with direction, every enabled rule's rule_assessments entry, precise scope and reason; on a multi-repository deployment also pass repos for an accept; acceptance requires a short English worktree_name independent of the display title.
+The candidate lists the thread's existing tickets, including ended ones: when the discussion continues one of them, use decision=ignore instead of accepting a duplicate; the thread's messages already reach that ticket, and an addressed message resumes an ended one unless a person stopped it; an unaddressed one resumes no ticket whose review merged or closed (the admission table decides it).
+Call orchestrator_eval_decide once with direction, one rule_assessments entry per rule in its rules list, precise scope and reason; on a multi-repository deployment also pass repos for an accept; acceptance requires a short English worktree_name independent of the display title.
 The host creates the ticket or requirement group, subscribes the thread (the primary ticket owns it; peers follow it for context only) and posts the acknowledgement on a positive auto-mode decision; observe mode records the judgement only.

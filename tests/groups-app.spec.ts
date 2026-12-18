@@ -387,9 +387,18 @@ describe('a Feishu request over two repositories', () => {
     expect(existsSync(group.directory)).toBe(true)
     expect(existsSync(join(group.directory, 'runtime.json'))).toBe(true)
 
-    // A person's follow-up on the source thread resumes the primary ticket and reopens the group; when it ends again with the
+    // An unaddressed message on the merged group's source thread resumes nothing: it becomes an ordinary candidate.
+    const unaddressed = feishu('5', '再加一个按钮', { root_id: 'om_1', mentions: [] })
+    h.runtime.receive(unaddressed)
+    await h.runtime.idle()
+    expect(h.runtime.store.tickets.get(webId)!.ended).toMatchObject({ outcome: 'merged' })
+    expect(h.runtime.store.groups.get(group.id)!.ended).toBeDefined()
+    expect(h.relays(h.runtime.masterId).filter(item => item.kind === 'candidate' && item.trigger_id === unaddressed.id))
+      .toEqual([expect.objectContaining({ strength: 'inferred' })])
+    await h.route({ kind: 'ignore', trigger_id: unaddressed.id, reason: 'Ordinary discussion.' })
+    // An addressed follow-up on the source thread resumes the primary ticket and reopens the group; when it ends again with the
     // same outcome, its merged notice is not sent again (same id), while the main Session gets a new group_ended relay.
-    h.runtime.receive(feishu('5', '再加一个按钮', { root_id: 'om_1', mentions: [] }))
+    h.runtime.receive(feishu('6', '@bot 再加一个按钮', { root_id: 'om_1' }))
     await h.runtime.idle()
     expect(h.runtime.store.tickets.get(webId)!.ended).toBeUndefined()
     expect(h.runtime.store.groups.get(group.id)!.ended).toBeUndefined()
