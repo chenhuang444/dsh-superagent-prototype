@@ -101,7 +101,7 @@ A person's unaddressed message on a Thread is no follow-up when every Ticket tha
 
 Each Source's Policy has an admission table. Its rows are receiving scopes:
 
-- **Feishu:** each configured chat, other chats the bot receives mentions from, and direct messages. Other chats are received only when **其他群** is set to **仅 @** on the Feishu card.
+- **Feishu:** each configured chat, other chats the bot has joined, and direct messages. **其他群** on the Feishu card decides what is received there: **不接收** ignores those chats, **仅 @** receives mentions, and **全部消息** receives every message.
 - **GitHub:** new Issues, new pull requests, comments and the default branch's CI.
 - **GitLab:** `issues`, `merge_requests`, `comments` and `ci`. The first three rows offer their unaddressed cells when **Receive new Issues**, **Receive new merge requests** or **Receive comments in the project** is on.
 - **Gerrit:** `comments`, change messages and inline comments. By default the Source emits only explicitly addressed human messages, so the row offers only the unlisted-addressed cell and leaves the unaddressed cells off. With **Receive ordinary comments and change messages** (`observeComments`) on, the row offers all three cells and ordinary human comments follow them (see [Ordinary comments on Gerrit](#ordinary-comments-on-gerrit)). A listed sender who addresses the agent makes an explicit request; anyone else who addresses it is admitted only when that cell is set to explicit or inferred.
@@ -115,7 +115,7 @@ A row has up to three cells. Each cell decides whether a message becomes an expl
 | Not on the list, addressing the agent | explicit, inferred, ignore | ignore |
 | Not on the list, not addressing the agent | inferred, ignore | ignore |
 
-Cells for unaddressed messages are available only where the Source receives every message, such as a Feishu chat set to **全部消息**, a GitHub scope with its receive-all switch enabled, GitLab's switches for new Issues, new merge requests and comments, or Gerrit's **Receive ordinary comments and change messages** (`observeComments`). A CI result has no sender, so its row offers only the last cell. Bot messages use the bot list instead of these cells.
+Cells for unaddressed messages are available only where the Source receives every message, such as a Feishu chat set to **全部消息**, a Feishu card with **其他群** set to **全部消息**, a GitHub scope with its receive-all switch enabled, GitLab's switches for new Issues, new merge requests and comments, or Gerrit's **Receive ordinary comments and change messages** (`observeComments`). A CI result has no sender, so its row offers only the last cell. Bot messages use the bot list instead of these cells.
 
 Setting the unlisted-addressed cell to explicit lets anyone in that scope request work by mentioning the agent. This can be useful for a dedicated support chat. Inferred candidates still depend on the accept mode. Follow-ups normally bypass this table, except that an explicit cell still grants explicit strength.
 

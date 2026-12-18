@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Engine, MemoryRepositories, key, type Assessor, type Executor, type Thread, type Ticket, type Trigger } from '../src/core/index.ts'
-import { backfillChat, consumerRetry, feishuKind, feishuTriggerId, feishuRef, feishuTime, feishuTrigger, historyEvent }
+import { backfillChat, consumerRetry, feishuKind, feishuTriggerId, feishuRef, feishuTime, feishuTrigger, historyEvent, SOURCE }
   from '../src/sources/feishu.ts'
 import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
-import { runFeishu } from '../src/sources/feishu-loops.ts'
+import { historyChats, runFeishu } from '../src/sources/feishu-loops.ts'
 import { commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
 import { claimPull, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
@@ -1154,6 +1154,64 @@ describe('feishu event consumer', () => {
     expect(off.chats).toEqual(['oc_a', 'oc_b'])
     expect(off.cursors.oc_dm).toBe(hour)
   }, 20_000)
+  it('recovers unlisted joined groups only while other chats are all, and never treats a known direct chat as a group', async () => {
+    const hour = new Date(Date.now() - 3_600_000).toISOString()
+    // A chat list normally holds groups; oc_dm is listed here to prove a chat known as direct is still never recovered as a group.
+    const labels = { oc_cfg: 'Configured', oc_label: 'Label group', oc_fresh: 'Fresh group', oc_dm: 'Direct' }
+    const listed = Object.entries(labels).map(([chat_id, name]) => ({ chat_id, name }))
+    const recovered = async (otherChats: 'none' | 'mentions' | 'all', directMessages: boolean) => {
+      const { ctx, health, store } = consumerSource(cli('ready'), { chats: [{ chatId: 'oc_cfg', listen: 'mentions' }], directMessages, otherChats })
+      store.set(KV.sources.labels(SOURCE), labels)
+      // oc_event is a group chat seen only in an event; oc_dm is a direct chat seen in an event.
+      store.set(KV.feishu.chats, { oc_dm: true, oc_event: false })
+      for (const chat of ['oc_cfg', 'oc_label', 'oc_event', 'oc_dm']) store.set(KV.feishu.history(chat), hour)
+      const started = new Date().toISOString()
+      const fetched: string[] = []
+      const lark = vi.spyOn(Commands.prototype, 'lark').mockImplementation(async args => {
+        if (args[0] === 'im') return { chats: listed }
+        const params = args[2] === '/open-apis/im/v1/messages' ? JSON.parse(args.at(-1)!) as { container_id: string } : undefined
+        if (params) fetched.push(params.container_id)
+        return { has_more: false, items: [] }
+      })
+      const stop = new AbortController()
+      const loops = runFeishu(ctx, AbortSignal.any([stop.signal, controller.signal]))
+      await vi.waitFor(() => expect(['ready', 'error']).toContain(health.history?.state), until)
+      stop.abort(); await loops; lark.mockRestore()
+      const cursors = Object.fromEntries(['oc_cfg', 'oc_label', 'oc_event', 'oc_fresh', 'oc_dm'].map(chat => [chat, store.get(KV.feishu.history(chat))]))
+      const result = { fetched, cursors, history: health.history, started }
+      store.close(); rmSync(join(dir, 'db.sqlite'), { force: true }); rmSync(join(dir, 'db.sqlite-wal'), { force: true })
+      rmSync(join(dir, 'db.sqlite-shm'), { force: true })
+      return result
+    }
+    const all = await recovered('all', true)
+    expect(all.history).toMatchObject({ state: 'ready' })
+    expect(all.fetched).toEqual(['oc_cfg', 'oc_dm', 'oc_label', 'oc_event'])
+    expect(Date.parse(all.cursors.oc_fresh!)).toBeGreaterThanOrEqual(Date.parse(all.started))
+    expect(['oc_cfg', 'oc_dm', 'oc_label', 'oc_event'].every(chat => Date.parse(all.cursors[chat]!) > Date.parse(hour))).toBe(true)
+    // Without direct messages, a chat known as direct is not recovered even as an unlisted group.
+    const directOff = await recovered('all', false)
+    expect(directOff.fetched).toEqual(['oc_cfg', 'oc_label', 'oc_event'])
+    expect(directOff.cursors.oc_dm).toBe(hour)
+    for (const otherChats of ['mentions', 'none'] as const) {
+      const off = await recovered(otherChats, true)
+      expect(off.fetched).toEqual(['oc_cfg', 'oc_dm'])
+      expect(off.cursors.oc_label).toBe(hour)
+      expect(off.cursors.oc_event).toBe(hour)
+      // An unlisted chat never scanned keeps no history cursor, so enabling all later skips its older history.
+      expect(off.cursors.oc_fresh).toBeUndefined()
+    }
+  }, 30_000)
+  it('chooses the chats to recover from configuration, known direct chats and joined group chats', () => {
+    const config = (otherChats: 'none' | 'mentions' | 'all', directMessages = true) =>
+      feishuKind.schema.parse({ chats: [{ chatId: 'oc_cfg', listen: 'mentions' }], directMessages, otherChats })
+    const labels = { oc_cfg: 'Configured', oc_label: 'Label group', oc_dm: 'Direct' }
+    // oc_label is both named in the chat list and seen in an event; oc_event is seen only in an event.
+    const seen = { oc_dm: true, oc_event: false, oc_label: false }
+    expect(historyChats(config('all'), labels, seen)).toEqual({ oc_cfg: false, oc_dm: true, oc_label: false, oc_event: false })
+    expect(historyChats(config('all', false), labels, seen)).toEqual({ oc_cfg: false, oc_label: false, oc_event: false })
+    expect(historyChats(config('mentions'), labels, seen)).toEqual({ oc_cfg: false, oc_dm: true })
+    expect(historyChats(config('none'), labels, seen)).toEqual({ oc_cfg: false, oc_dm: true })
+  })
   it('reports an error when the consumer is not ready within 45 seconds', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { ctx, health, store } = consumerSource(cli('never'))

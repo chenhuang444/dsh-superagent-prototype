@@ -131,6 +131,28 @@ describe('admission table', () => {
     expect(others.policy.gate(inChat('oc_elsewhere'), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { row: 'other' } })
     expect(others.policy.gate(inChat('oc_elsewhere', STRANGER), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { row: 'other', cell: 'unlistedAddressed' } })
   })
+  it('listens to every message in chats that are not listed when the Feishu card says All, offering the unaddressed cells', () => {
+    const others = setup(withTable({ other: { unlistedAddressed: 'explicit', unlistedUnaddressed: 'inferred' } }, { otherChats: 'all' }))
+    expect(others.sources.scope(inChat('oc_elsewhere', MEMBER, false))).toEqual({ listened: true, observed: true, row: 'other' })
+    expect(others.sources.channelAllowed({ source: 'feishu', address: { chatId: 'oc_elsewhere' } })).toBe(true)
+    // A listed sender's unaddressed message becomes an inferred candidate; an unlisted sender's follows the cell.
+    expect(others.policy.gate(inChat('oc_elsewhere', MEMBER, false), thread(), [])).toMatchObject({ admissible: true, strength: 'inferred',
+      basis: { via: 'admission', row: 'other', cell: 'listedUnaddressed', observation: { mode: 'auto' } } })
+    expect(others.policy.gate(inChat('oc_elsewhere', STRANGER, false), thread(), [])).toMatchObject({ admissible: true, strength: 'inferred',
+      basis: { via: 'admission', row: 'other', cell: 'unlistedUnaddressed', observation: { mode: 'auto' } } })
+    expect(others.policy.gate(inChat('oc_elsewhere', STRANGER), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit',
+      basis: { row: 'other', cell: 'unlistedAddressed' } })
+    // Leaving the unaddressed cell at its default ignores it, and Eval off admits no inferred candidate.
+    expect(setup(withTable({ other: { unlistedAddressed: 'explicit' } }, { otherChats: 'all' })).policy
+      .gate(inChat('oc_elsewhere', STRANGER, false), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    expect(setup(withTable({ other: { unlistedUnaddressed: 'inferred' } }, { otherChats: 'all' }, 'off')).policy
+      .gate(inChat('oc_elsewhere', MEMBER, false), thread(), [])).toEqual({ admissible: false, reason: 'no_mention' })
+    // The admission table offers all three cells only while other chats receive every message.
+    const row = (config: Record<string, unknown>) => feishuKind.policy!.rows!(config).find(item => item.id === 'other')!
+    expect(row({ otherChats: 'all' })).toMatchObject({ note: { en: 'All' }, cells: { listedUnaddressed: true, unlistedAddressed: true, unlistedUnaddressed: true } })
+    expect(row({ otherChats: 'mentions' })).toMatchObject({ note: { en: '@ only' }, cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } })
+    expect(row({})).toMatchObject({ note: { en: 'Not received' }, cells: { listedUnaddressed: false, unlistedAddressed: false, unlistedUnaddressed: false } })
+  })
   it('admits no inferred follow-up while Eval is off, as no other inferred candidate, and still a listed sender\'s', () => {
     const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
     const off = setup({ ...base, eval: { ...base.eval, mode: 'off' } }).policy
