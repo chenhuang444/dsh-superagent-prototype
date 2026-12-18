@@ -4,8 +4,9 @@ import { act } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { zh } from '../src/client/locales.ts'
 import { gerritKind } from '../src/sources/gerrit.ts'
+import { meegoKind } from '../src/sources/meego.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at } from './fixtures/panel.tsx'
-import { server, problemOf, droppedReply, useGitlabSource, useGerritSource } from './fixtures/panel-server.ts'
+import { server, problemOf, droppedReply, useGitlabSource, useGerritSource, useMeegoSource } from './fixtures/panel-server.ts'
 
 usePanel()
 it('shows each Source\'s state on the Source status and opens its settings from a setup problem', async () => {
@@ -105,6 +106,12 @@ it('edits the GitLab Source\'s companion repositories as labeled cards and saves
   await mount()
   const card = () => document.getElementById('dt-source-gitlab')!
   expect(card().textContent).toContain('其他仓库（companion）')
+  // New settings receive comments across the project by default; the other receive switches start off.
+  const receive = (label: string) => [...card().querySelectorAll('.dt-switch-row')]
+    .find(row => row.textContent?.startsWith(label))!.querySelector<HTMLElement>('[role="switch"]')!
+  expect(receive('接收项目里的评论').getAttribute('aria-checked')).toBe('true')
+  expect(receive('接收项目里的新 Issue').getAttribute('aria-checked')).toBe('false')
+  expect(receive('接收项目里的新 MR').getAttribute('aria-checked')).toBe('false')
   // The field's overview stays visible above the cards instead of sitting behind an info icon.
   expect(card().textContent).toContain('每个仓库会得到自己的工单、执行目录、worker 和 MR')
   const cards = () => [...card().querySelectorAll('.dt-repo-card')]
@@ -184,14 +191,44 @@ it('renders the Gerrit Source\'s fields and identity choices from its kind', asy
     .toEqual(identity.options.map(option => [option.label.zh, String(option.value === 'dedicated')]))
   // The saved trigger default shows in its text field.
   expect(control('trigger')).toHaveProperty('value', 'agent')
-  // The receive switch starts off and saves with the Source.
+  // The receive switch starts on (the default) and saves its new value with the Source.
   const receive = card().querySelector<HTMLElement>('.dt-switch-row [role="switch"]')!
-  expect(receive.getAttribute('aria-checked')).toBe('false')
+  expect(receive.getAttribute('aria-checked')).toBe('true')
   await click(receive)
   await act(async () => { card().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
-  expect(server.settings.sources.gerrit!.config).toMatchObject({ observeComments: true })
+  expect(server.settings.sources.gerrit!.config).toMatchObject({ observeComments: false })
   await click([...card().querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes('高级'))!)
   expect(card().textContent).toContain(fieldOf('pollSeconds').label.zh)
+})
+
+
+it('lays out the Feishu other-chats choices across the field width', async () => {
+  await mount()
+  await click(zh['tab.source'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  const card = () => document.getElementById('dt-source-feishu')!
+  const label = [...card().querySelectorAll('label')].find(item => item.textContent === '其他群')!
+  const control = label.closest('.dt-field')!.querySelector('.dt-field-segmented-wide')!
+  expect(control).not.toBeNull()
+  expect([...control.querySelectorAll('[role="tab"]')].map(item => [item.textContent, item.getAttribute('aria-selected')]))
+    .toEqual([['不接收', 'false'], ['仅 @', 'true'], ['全部消息', 'false']])
+})
+
+
+it('lays out the Feishu Project comment notification choices across the field width', async () => {
+  useMeegoSource()
+  at({ page: 'settings', query: { group: 'source' } })
+  await mount()
+  const card = () => document.getElementById('dt-source-meego')!
+  expect(card().querySelector('.dt-card-title')?.textContent).toBe('飞书项目')
+  const notify = meegoKind.fields.find(field => field.key === 'notify')!
+  expect(notify).toMatchObject({ type: 'select', wide: true })
+  if (notify.type !== 'select') throw new Error('The notify field must select how comments notify the operator')
+  const label = [...card().querySelectorAll('label')].find(item => item.textContent === notify.label.zh)!
+  const control = label.closest('.dt-field')!.querySelector('.dt-field-segmented-wide')!
+  expect(control).not.toBeNull()
+  expect([...control.querySelectorAll('[role="tab"]')].map(item => [item.textContent, item.getAttribute('aria-selected')]))
+    .toEqual(notify.options.map(option => [option.label.zh, String(option.value === 'replies')]))
 })
 
 

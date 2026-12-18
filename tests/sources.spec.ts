@@ -89,6 +89,11 @@ function github(h: ReturnType<typeof host>, routes: Record<string, unknown>): st
   return reads
 }
 const bare = (reads: string[]) => reads.map(path => path.split('?')[0])
+/** Turns off GitHub's comment observation, so a test about notifications or Threads reads only the comments it names. */
+function noCommentObservation(h: ReturnType<typeof host>) {
+  h.store.saveSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, github: { enabled: true, config: { observeComments: false } } } })
+  return h
+}
 describe('feishu source', () => {
   it('registers its kind without a bot, and names on its health what setup still needs', async () => {
     const run = async (overrides: Partial<SourceContextDeps>) => {
@@ -111,6 +116,9 @@ describe('feishu source', () => {
     // A failed bot check waits for the operator's fix and a check; it does not retry by itself like a polling error.
     expect(refused.health.feishu).toEqual({ state: 'paused', detail: problem.detail })
     expect((await run({ configured: () => false })).health.feishu).toEqual({ state: 'paused', detail: 'Waiting for the deployment check', code: 'setupPending' })
+  })
+  it('receives mention-only other chats and direct messages by default', () => {
+    expect(feishuKind.schema.parse({})).toMatchObject({ chats: [], directMessages: true, otherChats: 'mentions' })
   })
   it('translates live events into triggers keyed by root message, and drops the bot\'s own messages', () => {
     const trigger = feishuTrigger({ message_id: 'om_2', chat_id: 'oc_1', chat_type: 'group', sender_id: MEMBER, sender_type: 'user', content: 'hi', create_time: '1757376000000', mentions: [{ id: 'cli_bot' }], root_id: 'om_1', parent_id: 'om_1', thread_id: 'omt_1', message_app_link: 'https://applink/x' }, 'ou_bot', 'cli_bot')!
@@ -634,7 +642,8 @@ describe('github source', () => {
     h.store.close()
   })
   it('reads every page of the notifications when GitHub says there are more, and waits as long as GitHub asks', async () => {
-    const h = host()
+    // Comment observation is off explicitly; this test covers notification pagination alone.
+    const h = noCommentObservation(host())
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')
     const calls: string[][] = []
     vi.spyOn(h.commands, 'run').mockImplementation(async (_program, args) => {
@@ -737,7 +746,8 @@ describe('github source', () => {
     h.store.close()
   })
   it('drops an Issue or a ticket\'s PR that GitHub answers 410 for, and keeps a failed PR read on its Thread', async () => {
-    const h = host()
+    // Comment observation is off explicitly; this test covers the notified Issue, the ticket's PRs and the subscribed Thread.
+    const h = noCommentObservation(host())
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')
     h.store.tickets.save({ ...openTicket('ticket'), follows: [{ thread: 'github:7', own: true }, { thread: 'github:8', own: true }] })
     subscribed(h, { source: 'github', id: '5' }, { number: 5, isPr: false, title: 'Gone' })
@@ -797,7 +807,8 @@ describe('github source', () => {
         if (!outcomes[round++]) throw refused(502, 'Bad Gateway')
         return 'HTTP/2.0 200 OK\r\n\r\n[]'
       })
-      const flaky = await start({}, { enabled: true, config: { failuresBeforeError: 2 } })
+      // Comment observation is off so each poll round is the one notifications read this test counts.
+      const flaky = await start({}, { enabled: true, config: { failuresBeforeError: 2, observeComments: false } })
       // Each round reads its notifications once, then waits a minute for the next.
       const until = async (count: number) => {
         while (round < count) {
@@ -861,7 +872,8 @@ describe('github source', () => {
     h.store.close()
   })
   it('takes in a comment on an earlier Issue from its notification, without the Issue body', async () => {
-    const h = host()
+    // Comment observation is off explicitly; the comment comes from the notification's Issue, not a repository stream.
+    const h = noCommentObservation(host())
     const url = 'https://github.com/acme/widgets/issues/12'
     const comment: GithubComment = { id: 5, body: '@agent-bot can you take this?', user: { login: 'alice', type: 'User' },
       html_url: `${url}#issuecomment-5`, created_at: '2026-09-09T00:00:00Z', updated_at: '2026-09-09T00:00:00Z' }
@@ -922,7 +934,8 @@ describe('github source', () => {
     h.store.close()
   })
   it('reads a PR that a notification names by its Issue address as the PR', async () => {
-    const h = host()
+    // Comment observation is off explicitly; the comments and review come from the notification's Issue and PR only.
+    const h = noCommentObservation(host())
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')
     const review = { id: 4, state: 'APPROVED', commit_id: 'abc', user: { login: 'carol', type: 'User' },
       submitted_at: '2026-09-09T00:00:00Z' }
@@ -1015,7 +1028,7 @@ describe('source context', () => {
   })
   it('reads the configuration of an instance that is on, removes a record set to undefined, and merges ticket meta', () => {
     const h = host()
-    expect(h.config('feishu')).toMatchObject({ directMessages: true })
+    expect(h.config('feishu')).toMatchObject({ directMessages: true, otherChats: 'mentions' })
     h.store.saveSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, feishu: { enabled: false, config: {} } } })
     expect(h.config('feishu')).toBeUndefined()
     h.state.set('github-retry', { 1: {} })
@@ -1035,7 +1048,7 @@ it('reports GitHub as failing only after the configured number of consecutive fa
   expect(pollFailure(2, 3, eof)).toBeUndefined()
   expect(pollFailure(3, 3, eof)).toEqual({ state: 'error', detail: '3 consecutive failed polls; last: Error: Get "https://api.github.com/x": EOF', code: 'pollFailures', values: { count: '3', error: 'Error: Get "https://api.github.com/x": EOF' } })
   expect(githubKind.schema.parse({})).toEqual({ repository: '', cli: '', pollSeconds: 60, failuresBeforeError: 3, observeIssues: false,
-    observePulls: false, observeComments: false, observeCi: false })
+    observePulls: false, observeComments: true, observeCi: false })
 })
 describe('feishu event consumer', () => {
   let dir: string

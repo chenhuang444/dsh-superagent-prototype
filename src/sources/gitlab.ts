@@ -19,7 +19,7 @@ import { cursorAt, pause, POLL_HORIZON_MS, pollThreads as pollEach } from './pol
 
 const GitlabConfigSchema = GitlabAccountsSchema.extend({ pollSeconds: z.number().int().min(60).max(3600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
-  observeIssues: z.boolean().default(false), observeMergeRequests: z.boolean().default(false), observeComments: z.boolean().default(false),
+  observeIssues: z.boolean().default(false), observeMergeRequests: z.boolean().default(false), observeComments: z.boolean().default(true),
   observeCi: z.boolean().default(false) }).strict()
 export type GitlabConfig = z.infer<typeof GitlabConfigSchema>
 const OBSERVED = { issues: 'observeIssues', merge_requests: 'observeMergeRequests', comments: 'observeComments', ci: 'observeCi' } as const
@@ -49,7 +49,7 @@ function pageOf(text: string): { project: string; isMr: boolean; iid: number } |
 export const gitlabKind: SourceKind<GitlabConfig> = {
   kind: SOURCE,
   title: { zh: 'GitLab', en: 'GitLab' },
-  description: { zh: '智能体的 GitLab 账号；接收项目里 @ 它的 Issue、MR 和评论，已订阅 Issue 与 MR 的讨论，MR 审批，流水线变化和 MR 合并关闭。', en: 'The agent\'s GitLab account; receives Issues, merge requests and comments in the project that mention it, discussion on subscribed Issues and MRs, MR approvals, pipeline changes, and MR merge or close.' },
+  description: { zh: '智能体的 GitLab 账号；接收项目里 @ 它的 Issue 和 MR、评论（默认含未 @ 它的评论；是否成为候选由准入表决定）、已订阅 Issue 与 MR 的讨论、MR 审批、流水线变化和 MR 合并关闭。', en: 'The agent\'s GitLab account; receives Issues and merge requests in the project that mention it, comments in the project (including ones that do not mention it by default; the admission table decides candidates), discussion on subscribed Issues and MRs, MR approvals, pipeline changes, and MR merge or close.' },
   schema: GitlabConfigSchema,
   fields: [
     { key: 'url', type: 'text', pattern: 'https://[A-Za-z0-9.\\-]+(:\\d+)?', label: { zh: 'GitLab 地址', en: 'GitLab address' },
@@ -89,7 +89,7 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
     { key: 'observeMergeRequests', type: 'switch', label: { zh: '接收项目里的新 MR', en: 'Receive new merge requests in the project' },
       hint: { zh: '打开后，没有 @ 智能体的新 MR 也会收到，由策略的接收表决定是否成为候选。', en: 'New merge requests that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates.' } },
     { key: 'observeComments', type: 'switch', label: { zh: '接收项目里的评论', en: 'Receive comments in the project' },
-      hint: { zh: '打开后，Issue 和 MR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选。', en: 'Comments and diff comments on Issues and MRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates.' } },
+      hint: { zh: '默认打开。打开后，Issue 和 MR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选；关闭后只接收 @ 智能体的评论。', en: 'On by default. Comments and diff comments on Issues and MRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates; off, only comments that address the agent are received.' } },
     { key: 'observeCi', type: 'switch', label: { zh: '接收默认分支的流水线', en: 'Receive the default branch\'s pipeline' },
       hint: { zh: '打开后，默认分支流水线的失败和恢复会收到，由策略的接收表决定是否成为候选。', en: 'Failures of the default branch\'s pipeline, and its recovery, are received, and the Policy\'s admission table decides whether they become candidates.' } }],
   // What the Source observes across the projects it receives in full; elsewhere, only what addresses the agent.

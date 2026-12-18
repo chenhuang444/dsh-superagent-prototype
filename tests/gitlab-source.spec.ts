@@ -18,6 +18,10 @@ const SINCE = '2026-09-08T00:00:00.000Z'
 const started = (h: GitlabHost) => { for (const stream of ['issues', 'merge_requests'] as const) h.store.set(KV.gitlab.stream(stream), { since: SINCE }) }
 const taken = (h: GitlabHost): Trigger[] => h.receive.mock.calls.map(([trigger]) => trigger)
 
+it('receives ordinary project comments by default, with the other observe switches off', () => {
+  expect(gitlabKind.schema.parse({})).toMatchObject({ observeIssues: false, observeMergeRequests: false, observeComments: true, observeCi: false })
+})
+
 it('starts each list at its first round, so nothing older is read', async () => {
   const h = gitlabHost()
   const api = glab(h.commands, { issues: [issue(12, { description: '@agent-bot old' })] })
@@ -29,7 +33,8 @@ it('starts each list at its first round, so nothing older is read', async () => 
 })
 
 it('takes in new Issues and notes that mention the agent, once, skips its own and other notes, and moves the cursors', async () => {
-  const h = gitlabHost()
+  // Ordinary notes are observed by default; this test turns them off to cover mention-only intake.
+  const h = gitlabHost({ observeComments: false })
   started(h)
   const notes = [note(1, 'alice', '@agent-bot can you take this?'), note(2, 'agent-bot', 'On it @agent-bot'), note(3, 'bob', 'unrelated'),
     note(4, 'alice', 'changed the description', { system: true })]
@@ -208,7 +213,8 @@ describe('personal identity', () => {
   }
 
   it('takes the person\'s own notes and summons, skips the agent\'s marked notes and notes only for the person', async () => {
-    const h = host()
+    // Ordinary notes are observed by default; this test turns them off to cover summons and owner-only notes.
+    const h = host({ observeComments: false })
     started(h)
     const notes = [note(1, 'alice', 'agent: please fix the login'), note(2, 'alice', `On it.\n\n${markerOf('m1')}`),
       note(3, 'bob', '@alice can you look?'), note(4, 'bob', '@alice agent: change the label'), note(5, 'alice', '@agent-bot old style')]

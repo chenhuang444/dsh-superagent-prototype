@@ -21,6 +21,7 @@ import { feishuKind } from '../../src/sources/feishu.ts'
 import { githubKind } from '../../src/sources/github.ts'
 import { gitlabKind } from '../../src/sources/gitlab.ts'
 import { gerritKind } from '../../src/sources/gerrit.ts'
+import { meegoKind } from '../../src/sources/meego.ts'
 import type { Health } from '../../src/sources/host.ts'
 import { needsAttention, type WorkspaceRow } from '../../src/app/workspaces.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'
@@ -310,6 +311,16 @@ export function useGerritSource(config: Partial<Record<string, unknown>> = {}): 
   server.kinds = [...KINDS, gerritKind as unknown as SourceKind]
   server.settings = { ...server.settings, sources: { ...server.settings.sources, gerrit: { enabled: true,
     config: gerritKind.schema.parse({ url: 'https://gerrit.example.com', project: 'infra/widgets', credential: '/tmp/gerrit.netrc', ...config }) } } }
+}
+/**
+ * Adds the Feishu Project Source to the fake server for a test that renders its settings, with config overrides on top of a
+ * valid space and view. The default fake lists only Feishu and GitHub, so other panel tests keep their two cards.
+ */
+export function useMeegoSource(config: Partial<Record<string, unknown>> = {}): void {
+  server.kinds = [...KINDS, meegoKind as unknown as SourceKind]
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, meego: { enabled: true,
+    config: meegoKind.schema.parse({ cli: 'meegle', profile: 'superagent', spaces: [{ projectKey: '660a821471365a0ec9f0543b' }],
+      views: [{ url: 'https://project.feishu.cn/epoch/issueView/l2YdHIgNg' }], ...config }) } } }
 }
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
 class Refusal { constructor(readonly status: 400 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }

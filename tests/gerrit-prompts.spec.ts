@@ -227,6 +227,8 @@ it('tells Gerrit Sessions how ordinary comments, owner-only comments, merged or 
   expect(admission).toContain('when the deployment receives ordinary comments, an ordinary human change message or inline comment can also become an inferred candidate')
   expect(admission).toContain('Pure votes, label changes, system messages and comments meant only for the operator account')
   expect(orchestrator).toContain('When the deployment receives ordinary comments')
+  // The orchestrator text names receiving ordinary comments as the default in new settings.
+  expect(orchestrator).toContain('When the deployment receives ordinary comments (the default)')
   expect(subscriptions).toContain('When the deployment receives ordinary comments')
   expect(subscriptions).toContain("an unaddressed comment on a thread whose tickets all ended merged or closed is no follow-up")
   expect(worker).toContain('when the deployment receives ordinary comments')

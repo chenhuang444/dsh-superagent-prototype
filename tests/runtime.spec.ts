@@ -17,7 +17,7 @@ import type { Machine } from '../src/deployment.ts'
 import { SCHEMA_VERSION, Store } from '../src/app/store.ts'
 import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
-import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/policy.ts'
+import { SettingsSchema, enabledRules, policyVersion, type SettingsOrigin } from '../src/policy.ts'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind, pollRound } from '../src/sources/github.ts'
@@ -274,10 +274,12 @@ it('assesses a proactive observation in the orchestrator Session and creates the
   vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_3', chat_id: CHAT }] })
   const details = await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
   // The payload names the enabled rules that apply to the candidate's Source (Feishu here); the Policy section has their text.
-  expect(details).toMatchObject({ trigger_id: trigger.id, strength: 'inferred', rules: ['copy', 'visual'],
+  expect(details).toMatchObject({ trigger_id: trigger.id, strength: 'inferred', rules: ['copy', 'visual', 'plan-change', 'api-change', 'research', 'bug-triage'],
     policy_version: policyVersion(runtime.store.settings()), thread: expect.objectContaining({ complete: true, loaded_messages: 0 }) })
   const decision = (id: string) => ({ trigger_id: id, decision: 'accept', title: '文案修订', worktree_name: 'copy-fix', scope: '改副标题', reason: 'explicit copy change', intent_evidence: 'quoted', acknowledgement: '收到，把副标题改成“浏览网页”。',
-    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' },
+      { rule_id: 'plan-change', matched: false, reason: 'no plan change' }, { rule_id: 'api-change', matched: false, reason: 'no API change' },
+      { rule_id: 'research', matched: false, reason: 'not a question' }, { rule_id: 'bug-triage', matched: false, reason: 'not a bug report' }],
     direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'the message names the replacement' } })
   expect(await runTool(runtime.masterId, 'orchestrator_eval_decide', decision(trigger.id))).toMatchObject({ decision: 'ignore', reason: expect.stringContaining('Observe mode') })
   expect(runtime.store.tickets.list()).toEqual([])
@@ -295,19 +297,21 @@ it('assesses a proactive observation in the orchestrator Session and creates the
 })
 
 it('judges a proactive candidate on only the enabled rules that apply to its Source, so a code-host rule leaves a Feishu candidate alone', async () => {
-  const policy = runtime.store.settings().policy
-  const rules = policy.rules.map(rule => ['review-fix', 'design-question'].includes(rule.id) ? { ...rule, enabled: true } : rule)
-  await runtime.settings.save('policy', { ...policy, rules }, runtime.store.blockRevision('policy'), 'panel')
+  // Every built-in rule is enabled by default; review-fix and design-question name code-host Sources only.
+  expect(runtime.store.settings().policy.rules.filter(rule => rule.enabled).map(rule => rule.id))
+    .toEqual(['copy', 'visual', 'plan-change', 'api-change', 'research', 'bug-triage', 'review-fix', 'design-question'])
   const trigger = feishu('60', '把副标题改成“浏览网页”', { mentions: [] })
   await receive(trigger)
   const candidate = relays(runtime.masterId).find(item => item.kind === 'candidate' && item.trigger_id === trigger.id)!
   vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_60', chat_id: CHAT }] })
   const details = await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
-  // review-fix and design-question apply to code-host Sources only: this Feishu candidate judges copy and visual alone.
-  expect(details).toMatchObject({ strength: 'inferred', rules: ['copy', 'visual'] })
+  // review-fix and design-question apply to code-host Sources only: this Feishu candidate judges the other six rules.
+  expect(details).toMatchObject({ strength: 'inferred', rules: ['copy', 'visual', 'plan-change', 'api-change', 'research', 'bug-triage'] })
   const decided = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: '文案修订',
     worktree_name: 'copy-fix', scope: '改副标题', reason: 'explicit copy change', intent_evidence: '"改成浏览网页"', acknowledgement: '收到，把副标题改成“浏览网页”。',
-    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' },
+      { rule_id: 'plan-change', matched: false, reason: 'no plan change' }, { rule_id: 'api-change', matched: false, reason: 'no API change' },
+      { rule_id: 'research', matched: false, reason: 'not a question' }, { rule_id: 'bug-triage', matched: false, reason: 'not a bug report' }],
     direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'it names the replacement' } })
   expect(decided).toMatchObject({ decision: 'accept', ticket: { ticket_id: expect.any(String) } })
   // The candidate's card and Eval payload carry its Source; the policy section still lists every enabled rule's text.
@@ -323,7 +327,9 @@ it('shows an accept the host held for an unsettled direction as blocked, counts 
   await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
   const held = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: '登录无响应',
     worktree_name: 'login-click', scope: '修登录按钮', reason: 'a visual defect', intent_evidence: 'quoted',
-    rule_assessments: [{ rule_id: 'copy', matched: false, reason: 'no copy' }, { rule_id: 'visual', matched: true, reason: 'button' }],
+    rule_assessments: [{ rule_id: 'copy', matched: false, reason: 'no copy' }, { rule_id: 'visual', matched: true, reason: 'button' },
+      { rule_id: 'plan-change', matched: false, reason: 'no plan change' }, { rule_id: 'api-change', matched: false, reason: 'no API change' },
+      { rule_id: 'research', matched: false, reason: 'not a question' }, { rule_id: 'bug-triage', matched: false, reason: 'not a bug report' }],
     direction: { implementation_requested: false, target_basis: 'existing-standard', requires_design_decision: false, evidence: 'reports only' } })
   expect(held).toMatchObject({ decision: 'ignore' })
   const thread = `feishu:${CHAT}:om_3`
@@ -335,9 +341,6 @@ it('shows an accept the host held for an unsettled direction as blocked, counts 
 })
 
 it('accepts a question under an answer rule alone, keeps its worker from opening a review, and ends it on the ready answer', async () => {
-  const policy = runtime.store.settings().policy
-  const rules = policy.rules.map(rule => rule.id === 'research' ? { ...rule, enabled: true } : rule)
-  await runtime.settings.save('policy', { ...policy, rules }, runtime.store.blockRevision('policy'), 'panel')
   await runtime.settings.save('eval', { ...runtime.store.settings().eval, mode: 'auto' }, runtime.store.blockRevision('eval'), 'panel')
   const trigger = feishu('21', 'replace、delete、insert 能在 RPC 里加一个可选的时长参数吗？', { mentions: [] })
   await receive(trigger)
@@ -345,7 +348,7 @@ it('accepts a question under an answer rule alone, keeps its worker from opening
   await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
   const accepted = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: 'RPC 时长参数',
     worktree_name: 'rpc-duration', scope: 'feasibility', reason: 'a question about the RPC', intent_evidence: 'quoted', acknowledgement: '我看一下可行性。',
-    rule_assessments: rules.filter(rule => rule.enabled).map(rule => ({ rule_id: rule.id, matched: rule.id === 'research', reason: 'judged' })),
+    rule_assessments: enabledRules(runtime.store.settings(), 'feishu').map(rule => ({ rule_id: rule.id, matched: rule.id === 'research', reason: 'judged' })),
     direction: { implementation_requested: false, target_basis: 'undetermined', requires_design_decision: true, evidence: 'asks whether it can' } })
   const ticket = runtime.store.tickets.get((accepted.ticket as { ticket_id: string }).ticket_id)!
   expect(ticket.mandate).toMatchObject({ strength: 'inferred', answer: true, basis: expect.objectContaining({ rules: ['research'] }) })
@@ -366,7 +369,10 @@ it('accepts silently under a rule that says so, gives the worker the rule proced
   vi.spyOn(Commands.prototype, 'lark').mockResolvedValue({ items: [{ message_id: 'om_20', chat_id: CHAT }] })
   await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
   const accepted = await runTool(runtime.masterId, 'orchestrator_eval_decide', { trigger_id: trigger.id, decision: 'accept', title: '主题图标颜色', worktree_name: 'theme-icon-color', scope: 'bug', reason: 'reported defect', intent_evidence: 'quoted',
-    rule_assessments: [{ rule_id: 'copy', matched: false, reason: 'no' }, { rule_id: 'visual', matched: false, reason: 'no' }, { rule_id: 'silent-bugfix', matched: true, reason: 'bug report' }],
+    rule_assessments: [{ rule_id: 'copy', matched: false, reason: 'no' }, { rule_id: 'visual', matched: false, reason: 'no' },
+      { rule_id: 'plan-change', matched: false, reason: 'no' }, { rule_id: 'api-change', matched: false, reason: 'no' },
+      { rule_id: 'research', matched: false, reason: 'no' }, { rule_id: 'bug-triage', matched: false, reason: 'no' },
+      { rule_id: 'silent-bugfix', matched: true, reason: 'bug report' }],
     direction: { implementation_requested: true, target_basis: 'existing-standard', requires_design_decision: false, evidence: 'expected colour is the light palette' } })
   const ticket = runtime.store.tickets.get((accepted.ticket as { ticket_id: string }).ticket_id)!
   expect(runtime.store.replyStatus(key('ack', trigger.id))).toBeUndefined()
@@ -551,7 +557,7 @@ it('relays an allowed sender\'s mention in a new Issue as an explicit candidate 
   expect(candidate).toMatchObject({ kind: 'candidate', strength: 'explicit', trigger_id: key('github-issue', '12'), thread: 'github:12' })
 })
 
-it('ignores an allowed sender\'s new Issue that does not mention the agent, and an unlisted sender\'s mention, from the poll that reads them', async () => {
+it('ignores an allowed sender\'s new Issue that does not mention the agent, and admits an unlisted sender\'s mention as an inferred candidate from the poll that reads them', async () => {
   const poll = async (number: number, body: string, login: string) => {
     const issue = { id: 1000 + number, number, title: 'Login fails', body, state: 'open', created_at: '2026-09-09T00:00:00Z', html_url: `https://github.com/acme/widgets/issues/${number}`, user: { login, type: 'User' } }
     const notification = { id: `n${number}`, updated_at: issue.created_at, reason: 'subscribed', repository: { full_name: 'acme/widgets' },
@@ -567,9 +573,17 @@ it('ignores an allowed sender\'s new Issue that does not mention the agent, and 
   }
   const quiet = await poll(12, 'The login page fails after the update', 'alice')
   expect(runtime.store.decisions.byThread('github:12')).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'no_mention', triggerId: quiet }] })])
+  // An unlisted sender's mention is an inferred candidate by default.
   const stranger = await poll(13, '@agent-bot please fix the login', 'mallory')
-  expect(runtime.store.decisions.byThread('github:13')).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'not_a_member', triggerId: stranger }] })])
-  expect(relays(runtime.masterId).filter(item => item.kind === 'candidate')).toEqual([])
+  expect(runtime.store.decisions.byThread('github:13')).toEqual([])
+  expect(relays(runtime.masterId).filter(item => item.kind === 'candidate')).toEqual([expect.objectContaining({ kind: 'candidate', strength: 'inferred', trigger_id: stranger })])
+  // With the Issues row's unlisted-addressed cell set to ignore, an unlisted sender's mention stays out as not_a_member.
+  const current = runtime.store.settings()
+  runtime.store.saveSettings({ ...current, policy: { ...current.policy, sources: { ...current.policy.sources,
+    github: { ...current.policy.sources.github!, admission: { issues: { unlistedAddressed: 'ignore' } } } } } })
+  const ignored = await poll(14, '@agent-bot please fix the login', 'mallory')
+  expect(runtime.store.decisions.byThread('github:14')).toEqual([expect.objectContaining({ kind: 'ignore', reason: [{ code: 'not_a_member', triggerId: ignored }] })])
+  expect(runtime.store.tickets.list()).toEqual([])
 })
 
 it('keeps Issue Triggers stored before Issues arrived through notifications readable on their Thread', async () => {
@@ -603,7 +617,7 @@ it('relaunches running assignments after a restart with a recovery note', async 
 it('projects read models for the management page and removes thread subscriptions from the Web surface', async () => {
   const { ticket, trigger } = await acceptedTicket()
   const threadKeyValue = `feishu:${CHAT}:om_1`
-  expect(overviewOf(runtime)).toMatchObject({ person: [], executor: { queued: 0, maxWorkers: 3, idle: 0 }, flow: { received: 0, accepted: 0, judged: 0 } })
+  expect(overviewOf(runtime)).toMatchObject({ person: [], executor: { queued: 0, maxWorkers: 5, idle: 0 }, flow: { received: 0, accepted: 0, judged: 0 } })
   expect(ticketList(viewsOf(runtime), 'working', 0, 20).items).toEqual([expect.objectContaining({ id: ticket.id, stage: 'working' })])
   expect(ticketList(viewsOf(runtime), 'open', 0, 20).items).toEqual([expect.objectContaining({ id: ticket.id, stage: 'working', sessionId: `worker-${ticket.id}`, strength: 'explicit' })])
   expect(ticketDetail(viewsOf(runtime), ticket.id)).toMatchObject({ mandate: { strength: 'explicit' }, decision: { kind: 'accept' }, threads: [expect.objectContaining({ key: threadKeyValue, title: '@bot 修一下回归' })], channels: [expect.objectContaining({ source: 'feishu' })] })
@@ -621,7 +635,7 @@ it('projects read models for the management page and removes thread subscription
   expect(threadList(viewsOf(runtime), 'all', 0, 20).items[0]).toMatchObject({ title: 'Named by its source' })
   expect((await api('GET', 'state')).body).not.toHaveProperty('tickets')
   // scripts/dsh-superagent and agents read health from GET state (docs/006, Management API); settings and their revisions have their own route.
-  expect((await api('GET', 'state')).body).toMatchObject({ health: { runtime: { state: expect.any(String) } }, paused: false, load: { maxWorkers: 3 } })
+  expect((await api('GET', 'state')).body).toMatchObject({ health: { runtime: { state: expect.any(String) } }, paused: false, load: { maxWorkers: 5 } })
   // The forge the deployment resolved is named beside the fields earlier panels read.
   expect((await api('GET', 'state')).body).toMatchObject({ setup: { machine: { forge: 'github' }, accounts: { repository: 'acme/widgets', agent: 'agent-bot',
     forge: { kind: 'github', login: 'agent-bot', repository: 'acme/widgets', web: 'https://github.com' } } } })
@@ -667,6 +681,9 @@ it('reports a Source that was switched on as starting until its next pass report
 
 it('records each settings save with its policy change and the open tickets told about it', async () => {
   const { ticket } = await acceptedTicket()
+  // Start from an explicit limit of three so raising it to five records a change whatever the built-in default is.
+  const initial = runtime.store.settings()
+  await runtime.settings.save('executor', { ...initial.executor, maxWorkers: 3 }, runtime.store.blockRevision('executor'), 'panel')
   const settings = runtime.store.settings()
   await runtime.settings.save('executor', { ...settings.executor, maxWorkers: 5 }, runtime.store.blockRevision('executor'), 'panel')
   // What a Source receives is its own configuration, not the Policy; who may originate work there is the Policy's.
@@ -783,6 +800,9 @@ it('retries only a failed, blocked or undelivered ticket with a new assignment, 
 })
 
 it('links Channels and Threads for people, finds tickets by a bare PR number, and keeps ended subscriptions out of the default Thread filter', async () => {
+  // Another chat is explicitly not received, so its message is filtered as chat_not_allowed.
+  const stored = runtime.store.settings(), feishuSource = stored.sources.feishu!
+  runtime.store.saveSettings({ ...stored, sources: { ...stored.sources, feishu: { ...feishuSource, config: { ...feishuSource.config, otherChats: 'none' } } } })
   const { ticket } = await acceptedTicket(feishu('1', '@_user_1 修一下回归', { mentions: [{ id: 'ou_bot', key: '@_user_1', name: 'dsh-superagent' }] }))
   const home = `feishu:${CHAT}:om_1`
   expect(runtime.store.triggers.get(key('feishu', 'om_1'))!.text).toBe('@dsh-superagent 修一下回归')
@@ -801,6 +821,9 @@ it('links Channels and Threads for people, finds tickets by a bare PR number, an
 })
 
 it('counts every step of the day\'s flow over the same arriving messages and lists the same accepted Decisions', async () => {
+  // Another chat is explicitly not received, so its message is filtered before any Ticket or Eval sees it.
+  const stored = runtime.store.settings(), feishuConfig = stored.sources.feishu!
+  runtime.store.saveSettings({ ...stored, sources: { ...stored.sources, feishu: { ...feishuConfig, config: { ...feishuConfig.config, otherChats: 'none' } } } })
   const now = String(Date.now())
   await acceptedTicket(feishu('1', '@bot 修一下回归', { create_time: now }))
   await receive(feishu('7', '另一个群', { chat_id: 'oc_elsewhere', create_time: now }))
@@ -1353,6 +1376,9 @@ it('rereads a Source\'s display names on request, reports the new ones and keeps
 })
 
 it('drops a message only when its conversation is gone or not listened to, newest drop first, and keeps it while its Source is off', async () => {
+  // Another chat is explicitly not received, so a reply there is dropped as channelIgnored once the Source is on again.
+  const stored = runtime.store.settings(), feishuConfig = stored.sources.feishu!
+  runtime.store.saveSettings({ ...stored, sources: { ...stored.sources, feishu: { ...feishuConfig, config: { ...feishuConfig.config, otherChats: 'none' } } } })
   const channel = feishu('7', 'x').channel!
   // Messages of no Ticket keep no order, so none waits behind another.
   const queue = (id: string, address: Record<string, string>) => { runtime.outbox.send({ id, channel: { ...channel, address }, text: '已合并。', kind: 'notice' }) }
@@ -1882,6 +1908,10 @@ it('gives the Assignment a restart starts the messages the replaced one had deli
   expect(sent()).toBe(2)
 })
 
+/** One enabled rule as the Policy section renders it: name and id (marking answer and match-is-the-request rules) and instruction. */
+const ruleLine = (rule: { id: string; name: string; instruction: string; kind?: string; matchIsRequest?: boolean }) =>
+  `- ${rule.name} (${rule.id}${rule.kind === 'answer' ? ', answer' : rule.matchIsRequest ? ', match is the request' : ''}): ${rule.instruction}`
+
 it('ends the main Session\'s prompt with its Policy section, each rule on one line, and says orchestrator_eval holds no rules', async () => {
   const settings = runtime.store.settings()
   const rules = settings.policy.rules.map(rule => rule.id === 'copy'
@@ -1891,7 +1921,7 @@ it('ends the main Session\'s prompt with its Policy section, each rule on one li
   const policy = prompt.slice(prompt.indexOf('## Policy'))
   // Nothing follows the section, whose lines after its head are exactly the enabled rules.
   expect(policy.trimEnd().split('\n').slice(2)).toEqual(runtime.store.settings().policy.rules.filter(rule => rule.enabled)
-    .map(rule => rule.id === 'copy' ? '- Copy fixes (copy): Fix typos. - Keep the tone. ## Not a heading' : `- ${rule.name} (${rule.id}): ${rule.instruction}`))
+    .map(rule => rule.id === 'copy' ? '- Copy fixes (copy): Fix typos. - Keep the tone. ## Not a heading' : ruleLine(rule)))
   expect(prompt.indexOf('## Policy')).toBeGreaterThan(prompt.indexOf('Execution environment'))
   expect((tools.get(runtime.masterId)!.get('orchestrator_eval') as unknown as { description: string }).description).not.toMatch(/rules/)
 })
@@ -1900,7 +1930,7 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   const prompt = () => (sections.get(runtime.masterId)!.text as (context: object) => string)({})
   const policy = () => { const text = prompt(), at = text.indexOf('## Policy'); return text.slice(at, text.indexOf('\n\n', at)) }
   const settings = runtime.store.settings()
-  const line = (rule: { id: string; name: string; instruction: string }) => `- ${rule.name} (${rule.id}): ${rule.instruction}`
+  const line = ruleLine
   expect(prompt().indexOf('## Policy')).toBeGreaterThan(prompt().indexOf('Assess proactive candidates yourself'))
   expect(policy().split('\n').filter(item => item.startsWith('- '))).toEqual(settings.policy.rules.filter(rule => rule.enabled).map(line))
   expect(policy()).toContain(`Policy version ${policyVersion(settings)}; accept mode ${settings.eval.mode}.`)

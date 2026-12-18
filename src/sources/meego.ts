@@ -49,7 +49,7 @@ export const meegoKind: SourceKind<MeegoConfig> = {
       columns: [{ key: 'url', type: 'text', label: { zh: '视图链接', en: 'View link' }, pattern: 'https://\\S+' }] },
     { key: 'todo', type: 'switch', label: { zh: '也关注我的待办', en: 'Also watch my to-do list' },
       hint: { zh: '打开后，「我的待办」里新出现的、属于上面空间的工作项也成为触发。打开时已有的不算。', en: 'Work items new in your to-do list that belong to a space above become Triggers too. Those already there when switched on do not.' } },
-    { key: 'notify', type: 'select', label: { zh: '评论里 @ 我', en: 'Mention me in comments' },
+    { key: 'notify', type: 'select', wide: true, label: { zh: '评论里 @ 我', en: 'Mention me in comments' },
       options: [{ value: 'replies', label: { zh: '回复和结果', en: 'Replies and results' } }, { value: 'all', label: { zh: '所有评论，也包括“收到”', en: 'Every comment, acknowledgements too' } },
         { value: 'none', label: { zh: '不 @', en: 'Never' } }],
       hint: { zh: '智能体用你的账号评论，飞书不会因此提醒你；评论开头 @ 你并把你放进通知名单，飞书才会通知。“回复和结果”不通知刚接下请求时的“收到”。', en: 'The agent comments with your account, which Feishu does not notify you of; it mentions you at the start of the comment and puts you on its notify list, which does. Replies and results leaves out the acknowledgement posted when a request is taken.' } },

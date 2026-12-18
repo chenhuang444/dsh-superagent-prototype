@@ -174,7 +174,7 @@ describe('overrides of built-in parts', () => {
       expect(prompts.compose(edited, 'worker').endsWith(`Where you work:\n${ENVIRONMENT_LINE}\nAsk nobody for more.`)).toBe(true)
       const policy = policySection(settings(), edited)
       expect(policy).toEqual({ key: 'runtime/policy', text: `## Policy\nRules of ${policyVersion(settings())} in ${settings().eval.mode} mode:\n`
-        + settings().policy.rules.filter(rule => rule.enabled).map(rule => `- ${rule.name} (${rule.id}): ${rule.instruction}`).join('\n') })
+        + settings().policy.rules.filter(rule => rule.enabled).map(rule => `- ${rule.name} (${rule.id}${rule.kind === 'answer' ? ', answer' : rule.matchIsRequest ? ', match is the request' : ''}): ${rule.instruction}`).join('\n') })
       const none = SettingsSchema.parse({ policy: { rules: [] } })
       expect(policySection(none, edited)).toEqual({ key: 'runtime/policy/none', text: `## Policy\n${policyVersion(none)}, ${none.eval.mode}: nothing to accept.` })
       // A rule's text that names a placeholder is not filled again.

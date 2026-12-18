@@ -123,6 +123,7 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
   // The button counts the default rules that are missing or differ: all eight here.
   await click(find(`${zh.defaultRules} 8`, '.dt-section-title button'))
   const row = (id: string) => all('.dt-default').find(item => item.textContent?.includes(id))!
+  expect(all('.dt-default')).toHaveLength(8)
   // The fixture's copy rule shares the default's ID with its own name and condition; the others are not added.
   expect(row('copy').textContent).toContain('与默认不同：名称、接单条件')
   expect(row('research').textContent).toContain(zh.defaultRuleMissing)
@@ -134,11 +135,30 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
   await click(row('research').querySelector('button')!)
   expect(row('bug-triage').textContent).toContain(zh.ruleMatchIsRequest)
   await click(row('bug-triage').querySelector('button')!)
+  // The defaults are all on, so the rules they add start enabled too.
+  expect(all('.dt-rule [role="switch"]').map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'true', 'true'])
   await click(find(zh.close, '.dt-modal-footer button'))
   await click(zh.save)
+  // Default rules are all on, so the missing ones arrive enabled.
   expect(server.settings.policy.rules.map(rule => [rule.id, rule.name, rule.enabled, rule.kind, rule.matchIsRequest])).toEqual([
-    ['copy', 'Copy fixes', true, undefined, undefined], ['research', 'Questions and research', false, 'answer', undefined],
-    ['bug-triage', 'Bug triage', false, undefined, true]])
+    ['copy', 'Copy fixes', true, undefined, undefined], ['research', 'Questions and research', true, 'answer', undefined],
+    ['bug-triage', 'Bug triage', true, undefined, true]])
+})
+
+it('starts the eight default rules all enabled, with no default rule to add or reset', async () => {
+  server.settings = { ...server.settings, policy: { ...server.settings.policy, rules: DEFAULT_RULES.map(rule => ({ ...rule })) } }
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  expect(all('.dt-rule')).toHaveLength(8)
+  expect(all('.dt-rule [role="switch"]').map(item => item.getAttribute('aria-checked'))).toEqual(Array(8).fill('true'))
+  // Every rule matches its default, so the button carries no count and the modal offers no action.
+  const button = all('.dt-section-title button').find(item => item.textContent?.startsWith(zh.defaultRules))!
+  expect(button.textContent).toBe(zh.defaultRules)
+  await click(button)
+  expect(all('.dt-default')).toHaveLength(8)
+  expect(all('.dt-default').every(row => row.textContent?.includes(zh.defaultRuleSame))).toBe(true)
+  expect(all('.dt-default button')).toHaveLength(0)
 })
 
 it('offers each installed Source as a rule\'s applicable Sources, keeps a kind no Source lists, and stores none as every Source', async () => {
@@ -164,21 +184,21 @@ it('offers each installed Source as a rule\'s applicable Sources, keeps a kind n
   expect(server.settings.policy.rules[0]).not.toHaveProperty('sources')
 })
 
-it('resets a rule whose only difference is its applicable Sources to the default, keeping whether it is on', async () => {
+it('resets a rule whose only difference is its applicable Sources to the default, keeping whether it is enabled', async () => {
   const preset = DEFAULT_RULES.find(rule => rule.id === 'review-fix')!
-  server.settings = { ...server.settings, policy: { ...server.settings.policy, rules: [{ ...preset, enabled: true, sources: ['feishu'] }] } }
+  server.settings = { ...server.settings, policy: { ...server.settings.policy, rules: [{ ...preset, enabled: false, sources: ['feishu'] }] } }
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
   await click(find(`${zh.defaultRules} 8`, '.dt-section-title button'))
   const row = all('.dt-default').find(item => item.textContent?.includes('review-fix'))!
-  // Only the Sources differ, and the diff names them; resetting restores the default Sources but keeps the rule on.
+  // Only the Sources differ, and the diff names them; resetting restores the default Sources but keeps the rule off while the default is on.
   expect(row.textContent).toContain(zh['defaultField.sources'])
   expect(row.textContent).not.toContain(zh['defaultField.instruction'])
   await click(row.querySelector('button')!)
   await click(find(zh.close, '.dt-modal-footer button'))
   await click(zh.save)
-  expect(server.settings.policy.rules[0]).toEqual({ ...preset, enabled: true })
+  expect(server.settings.policy.rules[0]).toEqual({ ...preset, enabled: false })
 })
 
 it('marks a change rule\'s match as the request with a checkbox an answer rule does not show, and saves it', async () => {
@@ -257,13 +277,18 @@ it('sets the Feishu admission table per receiving scope, offering only the cells
   // Chats receiving every message have all three cells; @-only chats only the mention cell; other chats nothing while not received.
   expect(rows).toEqual([['团队群', 3], ['另一个群', 1], ['其他群', 0], ['私聊', 1]])
   const cell = field<HTMLSelectElement>('团队群 · 名单外 · 点名智能体')
-  expect(cell.value).toBe('ignore')
+  // Defaults: unaddressed messages from listed senders and messages that address the agent are inferred; unlisted unaddressed ones are ignored.
+  expect(field<HTMLSelectElement>('团队群 · 名单内 · 未 @').value).toBe('inferred')
+  expect(cell.value).toBe('inferred')
+  expect(field<HTMLSelectElement>('团队群 · 名单外 · 未 @').value).toBe('ignore')
+  // A message that addresses the agent may be explicit, inferred or ignored; an unaddressed one cannot be explicit.
+  expect([...field<HTMLSelectElement>('团队群 · 名单内 · 未 @').options].map(option => option.value)).toEqual(['inferred', 'ignore'])
+  expect([...cell.options].map(option => option.value)).toEqual(['explicit', 'inferred', 'ignore'])
+  expect([...field<HTMLSelectElement>('团队群 · 名单外 · 未 @').options].map(option => option.value)).toEqual(['inferred', 'ignore'])
   await type(cell, 'explicit')
   // The warning is an icon in a slot every cell reserves, with the text on hover, so the table does not move.
   expect(document.querySelector('.dt-admission .dt-info-warn')?.getAttribute('aria-label')).toBe(zh.admissionAnyoneWarning)
   expect(all('.dt-admission-slot')).toHaveLength(5)
-  // A message not addressed to the bot cannot be an explicit request.
-  expect([...field<HTMLSelectElement>('团队群 · 名单外 · 未 @').options].map(option => option.value)).toEqual(['inferred', 'ignore'])
   await click(zh.save)
   expect(server.settings.policy.sources.feishu!.admission).toEqual({ oc_team: { unlistedAddressed: 'explicit' } })
 })
@@ -286,12 +311,12 @@ it('offers all three admission cells for other chats while the Feishu card recei
 it('lists each Source\'s bots next to its people and saves them, and sets the GitHub admission table by its receiving scopes', async () => {
   await mount()
   await click(tab(zh['tab.settings']))
-  // The GitHub Source receives only what is addressed to the agent until a switch opens a scope of the repository.
+  // Comments are received across the repository by default; the other scopes receive only what is addressed to the agent until a switch opens them.
   const github = all('.dt-card').find(card => card.querySelector('.dt-card-title')?.textContent === 'GitHub')!
   expect([...github.querySelectorAll('.dt-switch-row')].map(row => row.textContent)).toEqual(['接收仓库里的新 Issue', '接收仓库里的新 PR',
     '接收仓库里的评论', '接收默认分支的 CI'])
   expect([...github.querySelectorAll('[role="switch"]')].slice(1).map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'false',
-    'false', 'false'])
+    'true', 'false'])
   await click(find(zh['term.eval'], '.dt-settings-link'))
   const lists = () => all('.dt-part > .dt-field .dt-subhead .dt-field-head').map(head => head.firstChild?.textContent)
   const list = (label: string) => all('.dt-part > .dt-field').find(item => item.textContent?.startsWith(label))!
@@ -300,25 +325,29 @@ it('lists each Source\'s bots next to its people and saves them, and sets the Gi
     return [...list(label).querySelectorAll('.dt-rows-item')].at(-1)!
   }
   expect(lists()).toEqual(['能发起工作的飞书用户', '消息可以成为候选的机器人'])
+  const rows = () => all('.dt-admission tbody tr').map(row => [row.querySelector('.dt-admission-scope')!.firstChild?.textContent,
+    row.querySelector('.dt-admission-scope small')?.textContent, row.querySelectorAll('select').length])
+  // Feishu's other chats receive mentions by default, so their row is @ only; direct messages are received.
+  expect(rows()).toEqual([['团队群', '仅 @', 1], ['其他群', '仅 @', 1], ['私聊', '接收', 1]])
+  expect(field<HTMLSelectElement>('其他群 · 名单外 · 点名智能体').value).toBe('inferred')
   const bot = await add('消息可以成为候选的机器人')
   await type(bot.querySelector<HTMLInputElement>('input[aria-label="App ID 或 open_id"]')!, 'cli_reviewer')
   await type(bot.querySelector<HTMLInputElement>('input[aria-label="名字"]')!, '评审机器人')
   await click(find(zh['source.github'], '.dt-subtab'))
   expect(lists()).toEqual(['能发起工作的 GitHub 账号', '评论可以成为候选的机器人'])
   await type((await add('评论可以成为候选的机器人')).querySelector<HTMLInputElement>('input[aria-label="账号"]')!, 'dependabot[bot]')
-  // Until the GitHub Source receives the repository's Issues, pull requests, comments or CI, only messages that mention the agent arrive.
-  const rows = () => all('.dt-admission tbody tr').map(row => [row.querySelector('.dt-admission-scope')!.firstChild?.textContent,
-    row.querySelector('.dt-admission-scope small')?.textContent, row.querySelectorAll('select').length])
-  expect(rows()).toEqual([['新 Issue', '仅 @', 1], ['新 PR', '仅 @', 1], ['评论', '仅 @', 1], ['默认分支的 CI', '不接收', 0]])
-  expect(field<HTMLSelectElement>('新 Issue · 名单外 · 点名智能体').value).toBe('ignore')
+  // Comments are received across the repository by default; the other scopes admit only messages that mention the agent.
+  expect(rows()).toEqual([['新 Issue', '仅 @', 1], ['新 PR', '仅 @', 1], ['评论', '全部', 3], ['默认分支的 CI', '不接收', 0]])
+  expect(field<HTMLSelectElement>('新 Issue · 名单外 · 点名智能体').value).toBe('inferred')
   await click(zh.save)
   expect(server.settings.policy.sources.feishu!.bots).toEqual([{ id: 'cli_reviewer', name: '评审机器人' }])
   expect(server.settings.policy.sources.github!.bots).toEqual([{ id: 'dependabot[bot]' }])
 })
 
 it('shows the GitHub Source\'s switches for what it receives across the repository, and the admission rows they open, in English', async () => {
+  // Comments start off here so the switch below opens their admission row; they are received by default.
   server.settings.sources.github = { ...server.settings.sources.github!, config: { ...server.settings.sources.github!.config,
-    observeIssues: true, observeCi: true } }
+    observeIssues: true, observeComments: false, observeCi: true } }
   await mount(en)
   await click(tab(en['tab.settings']))
   const github = all('.dt-card').find(card => card.querySelector('.dt-card-title')?.textContent === 'GitHub')!
