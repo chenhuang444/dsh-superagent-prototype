@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest'
-import { addressesAgent, byAgent, byOwner, forOwnerOnly, marked, markerOf, ownWords, signedBody, summons }
+import { addressesAgent, byAgent, byOwner, forOwnerOnly, marked, markerOf, ownWords, PREFIX, signedBody, summons }
   from '../src/sources/gitlab-identity.ts'
 import { AGENT, PERSONAL } from './fixtures/gitlab-identity.ts'
+
+const ZH_FOOTER = `<sub>—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 \`agent:\`；直接 @${'\u200b'}agent-bot 是找本人。</sub>`
+const EN_FOOTER = `<sub>— Posted by DSH superagent on behalf of agent-bot. 👉 To address the agent, start a comment with \`agent:\`; mentioning @${'\u200b'}agent-bot reaches the person.</sub>`
 
 it('finds the trigger word at a line start, after mentions, in any case and with either colon', () => {
   for (const text of ['agent: set the gap', '@lisi agent: set the gap', '@lisi @wangwu, agent：改一下', 'Agent : fix',
@@ -17,7 +20,7 @@ it('does not count the trigger word inside prose, names, quotes, code or comment
   expect(summons('agent: x', '')).toBe(false)
 })
 
-it('quotes of the signature, which names the trigger word in code, do not address the agent', () => {
+it('quotes of a signed body, whose footer names the trigger word in code, do not address the agent', () => {
   const body = signedBody(PERSONAL, 'm1', '已改好。', '改一下')
   expect(summons(body, 'agent')).toBe(false)
   expect(summons(`> ${body.split('\n').join('\n> ')}\n\nthanks`, 'agent')).toBe(false)
@@ -47,6 +50,27 @@ it('signs in the language of the request, without mentioning the account, and on
   expect(signedBody(PERSONAL, 'm1', 'OK', 'fix the gap')).toContain('on behalf of agent-bot')
   expect(signedBody(PERSONAL, 'm1', 'OK')).not.toMatch(/@agent-bot\b/)
   expect(signedBody(AGENT, 'm1', 'OK')).toBe(`OK\n\n${markerOf('m1')}`)
+})
+
+it('starts a personal body with [superagent] in bold on its own first line and ends it with the Meego-style footer', () => {
+  expect(PREFIX).toBe('**[superagent]**')
+  expect(signedBody(PERSONAL, 'm1', '好的', '把间距改成 8px')).toBe([PREFIX, '好的', ZH_FOOTER, markerOf('m1')].join('\n\n'))
+  expect(signedBody(PERSONAL, 'm1', 'OK', 'fix the gap')).toBe([PREFIX, 'OK', EN_FOOTER, markerOf('m1')].join('\n\n'))
+  // The body's language decides the footer when no other language is named; an empty body keeps the prefix and footer.
+  expect(signedBody(PERSONAL, 'm1', '好的')).toBe([PREFIX, '好的', ZH_FOOTER, markerOf('m1')].join('\n\n'))
+  expect(signedBody(PERSONAL, 'm1', '', '好的')).toBe([PREFIX, ZH_FOOTER, markerOf('m1')].join('\n\n'))
+  expect(signedBody(PERSONAL, 'm1', '')).toBe([PREFIX, EN_FOOTER, markerOf('m1')].join('\n\n'))
+  // A custom trigger is named in the footer in backticks, so quoting the footer addresses nobody; the account is no mention.
+  const custom = signedBody({ ...PERSONAL, trigger: 'bot' }, 'm1', '好的')
+  expect(custom).toContain('请在评论开头写 `bot:`')
+  expect(summons(custom, 'bot')).toBe(false)
+  expect(custom).not.toMatch(/@agent-bot\b/)
+  expect(signedBody({ ...PERSONAL, login: 'alice', trigger: 'bot' }, 'm1', '好的')).toContain('由 DSH superagent 代 alice 发出')
+})
+
+it('leaves a dedicated body byte-identical: neither prefix nor footer, only the marker', () => {
+  expect(signedBody(AGENT, 'm1', 'OK')).toBe(`OK\n\n${markerOf('m1')}`)
+  expect(signedBody(AGENT, 'm1', '好的')).toBe(`好的\n\n${markerOf('m1')}`)
 })
 
 it('addresses the agent by @login when dedicated and by the trigger word when personal', () => {

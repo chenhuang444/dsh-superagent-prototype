@@ -1,0 +1,216 @@
+/**
+ * Gerrit changes, change messages and inline comments normalized into domain Triggers, with the addressing rules of the
+ * deployment's Gerrit identity:
+ *
+ * `dedicated`: the agent has a service account; a message addresses it by `@<login>`, `@<email>` or the pseudonymized
+ * `<GERRIT_ACCOUNT_<id>>` template, and everything the account writes is the agent's own.
+ * `personal`: the agent acts with the operator's own account; the host tags what it writes (`dsh-superagent:<id>`), a
+ * message addresses the agent only by the trigger word and a colon at a line start (after any mentions), and mentioning the
+ * operator reaches the person, not the agent.
+ *
+ * Only human, non-agent, explicitly addressed messages and comments become Triggers; pure votes, label changes, system
+ * messages and ordinary comments never wake the agent (their change state is still observed).
+ */
+import { z } from 'zod'
+import { key, type ChannelRef, type Trigger } from '../core/index.ts'
+import type { GerritAccount } from '../deployment.ts'
+import { parseGerritTime } from '../forge/gerrit-http.ts'
+import { escapeRegExp, sameName } from '../infra/text.ts'
+import { ownWords, summons } from './personal-identity.ts'
+
+export const SOURCE = 'gerrit'
+/** The ReviewInput tag prefix of everything the host writes; a Gerrit tag applies to the change message, votes and inline comments. */
+export const TAG_PREFIX = 'dsh-superagent:'
+/** The account fields the addressing and self-filter rules read; a resolved `GerritAccount` satisfies it. */
+export type GerritIdentity = Pick<GerritAccount, 'login' | 'email' | 'identity' | 'trigger' | 'accountId'> & { emails?: readonly string[] }
+/** A repository as Gerrit references name it: `main` for the deployment's primary repository (or `gerrit` when Gerrit is a secondary connection). */
+export interface GerritRepoRef { id: string; project: string }
+/** The companion repository a reference names, or undefined for the primary repository (`main`), which carries none. */
+const companion = (repo?: GerritRepoRef): GerritRepoRef | undefined => repo && repo.id !== 'main' ? repo : undefined
+
+/**
+ * A Gerrit Thread id: the change number alone for the primary repository (`12`), or prefixed with the repository id for a
+ * companion (`web:12`); the full Thread key prefixes `gerrit:` (`gerrit:12`, `gerrit:web:12`). A secondary Gerrit connection's
+ * primary repository has id `gerrit`, so its Thread key is `gerrit:gerrit:12`.
+ */
+export const gerritThread = (repoId: string, number: number): string => repoId === 'main' ? String(number) : `${repoId}:${number}`
+/** The full Thread key (`gerrit:12`, `gerrit:web:12`) of change `number` in repository `repoId`. */
+export const gerritThreadKey = (repoId: string, number: number): string => `${SOURCE}:${gerritThread(repoId, number)}`
+/** A Gerrit Thread id split into its repository and change number. */
+export interface ParsedGerritThread { repoId: string; number: number }
+/** Splits `12` or `web:12`; undefined for any other id (`main:12` is not written, the primary repository has no prefix). */
+export function parseGerritThread(thread: string): ParsedGerritThread | undefined {
+  const match = /^(?:([a-z][a-z0-9-]{0,31}):)?([1-9]\d*)$/.exec(thread)
+  if (!match || match[1] === 'main') return undefined
+  return { repoId: match[1] ?? 'main', number: Number(match[2]) }
+}
+/** The web page of change `number` in `project` on the server at `url` (`https://host[:port]`): `<url>/c/<project>/+/<n>`. */
+export const gerritChangeUrl = (url: string, project: string, number: number): string => `${url.replace(/\/+$/, '')}/c/${project}/+/${number}`
+
+/**
+ * The Gerrit reply address of change `number` in `project`: `url` is the change's page, and `commentId` (with `path`, `line`
+ * and `side` of a parent-side comment) marks an inline reply in that comment's thread; a change-level message has none.
+ * A companion repository's address also names its `repo` id; the primary repository's carries none.
+ */
+export const gerritChannel = (number: number, project: string,
+  extra: { repo?: GerritRepoRef; commentId?: string; path?: string; line?: number; side?: string; patchSet?: number; url?: string } = {}): ChannelRef => {
+  const name = companion(extra.repo)
+  return { source: SOURCE, thread: gerritThreadKey(name?.id ?? 'main', number),
+    address: { kind: 'change', number: String(number), project: name ? name.project : project, ...name ? { repo: name.id } : {},
+      ...extra.commentId ? { commentId: extra.commentId } : {}, ...extra.path ? { path: extra.path } : {},
+      ...extra.line != null ? { line: String(extra.line) } : {}, ...extra.side === 'PARENT' ? { side: 'PARENT' } : {},
+      ...extra.patchSet != null ? { patchSet: String(extra.patchSet) } : {}, ...extra.url ? { url: extra.url } : {} } }
+}
+
+/** A Gerrit account as change and comment payloads report it; only `DETAILED_ACCOUNTS` fills username and email. */
+export const AccountSchema = z.looseObject({
+  _account_id: z.number().int().nullish(), name: z.string().nullish(), display_name: z.string().nullish(), email: z.string().nullish(),
+  username: z.string().nullish(), tags: z.array(z.string()).nullish(), inactive: z.boolean().nullish(),
+}).nullish()
+export type GerritActor = NonNullable<z.infer<typeof AccountSchema>>
+/** An author as payloads may carry it: absent or null for a deleted or system account. */
+export type MaybeActor = GerritActor | null | undefined
+/** One message of a change's history; system messages carry a `tag` such as `autogenerated:gerrit:newPatchSet`. */
+export const ChangeMessageSchema = z.looseObject({
+  id: z.string(), author: AccountSchema, real_author: AccountSchema, date: z.string(), message: z.string(), tag: z.string().nullish(),
+  _revision_number: z.number().int().nullish(),
+})
+export type ChangeMessage = z.infer<typeof ChangeMessageSchema>
+/** One inline comment of a change; `/changes/<id>/comments` keys them by path and the comment itself may omit `path`. */
+export const CommentSchema = z.looseObject({
+  id: z.string(), path: z.string().nullish(), line: z.number().int().nullish(), side: z.string().nullish(),
+  range: z.looseObject({ start_line: z.number().int().nullish(), start_character: z.number().int().nullish(),
+    end_line: z.number().int().nullish(), end_character: z.number().int().nullish() }).nullish(),
+  in_reply_to: z.string().nullish(), message: z.string().nullish(), updated: z.string().nullish(), author: AccountSchema,
+  tag: z.string().nullish(), patch_set: z.number().int().nullish(), revision_number: z.number().int().nullish(),
+  unresolved: z.boolean().nullish(),
+})
+export type Comment = z.infer<typeof CommentSchema>
+/** The comments of a change by path, with each comment's `path` filled from the map key when the payload omits it. */
+export type Comments = Record<string, Comment[]>
+export const CommentsSchema = z.record(z.string(), z.array(z.unknown())).transform(map => {
+  const comments: Comments = {}
+  for (const [path, items] of Object.entries(map)) {
+    const parsed = items.flatMap(item => { const result = CommentSchema.safeParse(item); return result.success ? [{ ...result.data, path: result.data.path ?? path }] : [] })
+    if (parsed.length) comments[path] = parsed
+  }
+  return comments
+})
+/**
+ * A change as the query, detail and state endpoints return it. `messages` is present with `o=MESSAGES`; a malformed message
+ * is skipped so one bad record never hides a change. `_more_changes` marks the last item of a query page that has more.
+ */
+export const ChangeSchema = z.looseObject({
+  _number: z.number().int().positive(), project: z.string(), branch: z.string().nullish(), subject: z.string().nullish(),
+  status: z.string().nullish(), topic: z.string().nullish(), change_id: z.string().nullish(), owner: AccountSchema,
+  created: z.string().nullish(), updated: z.string().nullish(), submitted: z.string().nullish(),
+  current_revision: z.string().nullish(), current_revision_number: z.number().int().nullish(),
+  messages: z.array(z.unknown()).nullish().transform(items => items?.flatMap(item => {
+    const result = ChangeMessageSchema.safeParse(item); return result.success ? [result.data] : []
+  })),
+  labels: z.record(z.string(), z.unknown()).nullish(), total_comment_count: z.number().int().nullish(),
+  unresolved_comment_count: z.number().int().nullish(), _more_changes: z.boolean().nullish(),
+})
+export type Change = z.infer<typeof ChangeSchema>
+
+/** What a Trigger names of its change: its repository, canonical project, number and web page. */
+export interface GerritChangeRef { repo: GerritRepoRef; project: string; number: number; url: string }
+/** Builds the change reference used by trigger builders; `baseUrl` is the Gerrit server's `https://host[:port]`. */
+export const changeRef = (repo: GerritRepoRef, number: number, baseUrl: string, project = repo.project): GerritChangeRef =>
+  ({ repo, project, number, url: gerritChangeUrl(baseUrl, project, number) })
+
+/** The author of a change message: `author`, else the impersonated `real_author` when the payload carries only that. */
+export const authorOf = (message: Pick<ChangeMessage, 'author' | 'real_author'>): GerritActor | undefined => message.author ?? message.real_author ?? undefined
+/** The account's display handle: its username, else its numeric account id, else its email; empty when unknown. */
+export const actorId = (author: MaybeActor): string =>
+  author?.username || (author?._account_id != null ? String(author._account_id) : author?.email || '')
+
+/** True when the payload's author is `agent`'s account: by numeric id, username or any registered email. */
+export function sameGerritAccount(author: MaybeActor, agent: GerritIdentity): boolean {
+  if (!author) return false
+  if (author._account_id != null && author._account_id === agent.accountId) return true
+  if (author.username && sameName(author.username, agent.login)) return true
+  return !!author.email && [agent.email, ...(agent.emails ?? [])].filter(Boolean).some(email => sameName(author.email!, email))
+}
+/** True when the host's tag prefix marks the message as written by the agent under `personal`. */
+export const agentTag = (tag: string | null | undefined): boolean => !!tag && tag.startsWith(TAG_PREFIX)
+/** True when a Gerrit account carries the `SERVICE_USER` tag. */
+const serviceUserTag = (author: MaybeActor): boolean => (author?.tags ?? []).some(tag => tag.toUpperCase() === 'SERVICE_USER')
+/** True when a message or comment is Gerrit's own system output, such as an uploaded patch set or a merge. */
+export const autogenerated = (tag: string | null | undefined): boolean => !!tag && tag.startsWith('autogenerated:')
+/**
+ * True when the agent itself wrote the message or comment: with `personal` a host-tagged message (whatever account posted
+ * it), with `dedicated` any message of the agent's account.
+ */
+export const byAgent = (author: MaybeActor, tag: string | null | undefined, agent: GerritIdentity): boolean =>
+  agent.identity === 'personal' ? agentTag(tag) : sameGerritAccount(author, agent)
+/**
+ * True when the message or comment came from a person: it names an author that is neither a service user, nor deleted
+ * (`_account_id` 0), and it is not Gerrit-generated (`autogenerated:*`).
+ */
+export function isHuman(author: MaybeActor, tag: string | null | undefined): boolean {
+  if (!author || serviceUserTag(author) || autogenerated(tag)) return false
+  return author._account_id !== 0
+}
+
+/**
+ * True when `text` addresses the agent: with `personal` a line starts with the trigger word and a colon (after any
+ * mentions, outside quotes and code); with `dedicated` the text (outside code and quotes) mentions `@<login>`, `@<email>` or
+ * the pseudonymized `<GERRIT_ACCOUNT_<id>>` template, in any case and at a word boundary.
+ */
+export function addressesAgent(text: string, agent: GerritIdentity): boolean {
+  if (agent.identity === 'personal') return summons(ownWords(text), agent.trigger)
+  const words = ownWords(text)
+  if (agent.login) {
+    if (new RegExp(`(?<![\\w@.-])@${escapeRegExp(agent.login)}(?![A-Za-z0-9_-]|\\.\\w)`, 'i').test(words)) return true
+  }
+  for (const email of new Set([agent.email, ...(agent.emails ?? [])].filter(Boolean))) {
+    if (new RegExp(`(?<![\\w@.-])@${escapeRegExp(email)}(?![A-Za-z0-9_-])`, 'i').test(words)) return true
+  }
+  return new RegExp(`(?<![A-Za-z0-9_])<GERRIT_ACCOUNT_${agent.accountId}>(?![A-Za-z0-9_])`, 'i').test(words)
+}
+/** The place of an inline comment: its path (map key fallback), new-side line (`line`, else the range's end line) and side. */
+export function commentPlace(comment: Comment, path?: string): { path: string; line?: number; side?: 'PARENT' } {
+  const at = comment.path ?? path ?? ''
+  const line = comment.line ?? comment.range?.end_line ?? undefined
+  return { path: at, ...line != null ? { line } : {}, ...comment.side === 'PARENT' ? { side: 'PARENT' as const } : {} }
+}
+
+/** The change-level Trigger of an addressed human change message; undefined for system, agent, empty or unaddressed messages. */
+export function changeMessageTrigger(message: ChangeMessage, ref: GerritChangeRef, agent: GerritIdentity): Trigger | undefined {
+  const author = authorOf(message)
+  if (!isHuman(author, message.tag) || byAgent(author, message.tag, agent)) return undefined
+  const text = message.message ?? ''
+  if (!text.trim() || !addressesAgent(text, agent)) return undefined
+  const at = parseGerritTime(message.date) ?? message.date
+  const url = `${ref.url}#message-${message.id}`
+  return { id: key('gerrit-message', ref.repo.id, String(ref.number), message.id), source: SOURCE,
+    threads: [{ source: SOURCE, id: gerritThread(ref.repo.id, ref.number) }], actor: { source: SOURCE, id: actorId(author) }, human: true,
+    addressed: 'mention', at, text, channel: gerritChannel(ref.number, ref.project, { repo: ref.repo, url: ref.url }), url,
+    meta: { repoId: ref.repo.id, project: ref.project, changeNumber: ref.number, kind: 'message', messageId: message.id, addressed: 'mention',
+      ...message.tag ? { tag: message.tag } : {} } }
+}
+
+/**
+ * The inline-comment Trigger of an addressed human comment; undefined for system, agent, empty or unaddressed comments.
+ * `path` is the `/comments` map key. The reply address carries the comment id and its place, so a reply goes inline there.
+ */
+export function commentTrigger(comment: Comment, path: string, ref: GerritChangeRef, agent: GerritIdentity): Trigger | undefined {
+  const author = comment.author
+  if (!isHuman(author, comment.tag) || byAgent(author, comment.tag, agent)) return undefined
+  const body = comment.message ?? ''
+  if (!body.trim() || !addressesAgent(body, agent)) return undefined
+  const place = commentPlace(comment, path)
+  const at = parseGerritTime(comment.updated) ?? comment.updated ?? new Date().toISOString()
+  const url = `${ref.url}#comment-${comment.id}`
+  const text = [`${place.path}${place.line != null ? `:${place.line}` : ''}`, body].filter(Boolean).join('\n\n')
+  return { id: key('gerrit-comment', ref.repo.id, String(ref.number), comment.id), source: SOURCE,
+    threads: [{ source: SOURCE, id: gerritThread(ref.repo.id, ref.number) }], actor: { source: SOURCE, id: actorId(author) }, human: true,
+    addressed: 'mention', at, text, url,
+    channel: gerritChannel(ref.number, ref.project, { repo: ref.repo, commentId: comment.id, path: place.path, ...place.line != null ? { line: place.line } : {},
+      ...place.side ? { side: place.side } : {}, ...comment.patch_set != null ? { patchSet: comment.patch_set } : {}, url: ref.url }),
+    meta: { repoId: ref.repo.id, project: ref.project, changeNumber: ref.number, kind: 'comment', commentId: comment.id, path: place.path,
+      ...place.line != null ? { line: place.line } : {}, ...place.side ? { side: place.side } : {},
+      ...comment.patch_set != null ? { patchSet: comment.patch_set } : {}, ...comment.in_reply_to ? { inReplyTo: comment.in_reply_to } : {},
+      ...comment.unresolved != null ? { unresolved: comment.unresolved } : {}, addressed: 'mention' } }
+}

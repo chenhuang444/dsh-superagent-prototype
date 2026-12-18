@@ -83,6 +83,11 @@ export interface ExecutorHost {
   environment(ticket: Ticket): Variable[]
   /** The prepare command for `ticket`, which may override the global `executor.prepare` per repository; the global one when absent. */
   prepareCommand?(ticket: Ticket): string
+  /**
+   * Optional host preparation of a new ticket directory before its prepare command, such as cloning a Gerrit ticket's
+   * repository from the host's local mirror (workers hold no Gerrit credential).
+   */
+  prepareBase?(ticket: Ticket, directory: string, env: Record<string, string>, signal: AbortSignal): Promise<void>
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
   /** Stored Trigger of the message `trigger` replies to, when it replies to one. */
   repliedTo(trigger: Trigger): Trigger | undefined
@@ -296,6 +301,8 @@ export class DshExecutor implements Executor {
     const env = Object.fromEntries(this.host.environment(ticket).map(variable => [variable.key, variable.value]))
     // Enforce a timeout so a hung prepare command (such as on a credential prompt) fails the ticket instead of holding a worker slot indefinitely.
     const signal = AbortSignal.any([this.host.lifetime, AbortSignal.timeout(PREPARE_TIMEOUT_MS)])
+    if (this.host.prepareBase) await this.host.prepareBase(ticket, directory, env, signal)
+      .catch((error: unknown) => { throw new PrepareFailed(`Preparing the workspace failed: ${error instanceof Error ? error.message : String(error)}`) })
     if (command) await runAsWorker(this.host.context.subprocess, ['sh', '-c', command], dirname(directory), signal, env)
       .catch(async (error: unknown) => {
         // Remove an empty directory left by a failed prepare command so a later retry does not treat it as already prepared.

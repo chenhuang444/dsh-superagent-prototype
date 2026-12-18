@@ -203,7 +203,9 @@ it('names a ticket\'s review by its Source: a GitHub PR as pr_number, a GitLab M
   // The open review the ticket follows last, else the last one.
   expect(reviewOf(follows(['gitlab:mr:34'], ['gitlab:mr:35', true]))).toEqual({ mr_number: 34 })
   expect(reviewOf(follows(['gitlab:mr:34', true], ['gitlab:mr:35', true]))).toEqual({ mr_number: 35 })
-  for (const thread of ['gitlab:issue:12', 'gitlab:ci:main', 'gitlab:34', 'gitlab:mr:x', 'feishu:oc_1:om_1', 'gerrit:7']) expect(reviewOf(follows([thread]))).toEqual({})
+  expect(reviewOf(follows(['gerrit:7']))).toEqual({ change_number: 7 })
+  expect(reviewOf(follows(['gerrit:gerrit:8']))).toEqual({ change_number: 8 })
+  for (const thread of ['gitlab:issue:12', 'gitlab:ci:main', 'gitlab:34', 'gitlab:mr:x', 'feishu:oc_1:om_1', 'gerrit:x', 'gerrit:main:7']) expect(reviewOf(follows([thread]))).toEqual({})
 })
 
 it('adds repository and group fields only to tickets outside main or in a group, and builds a group card', () => {

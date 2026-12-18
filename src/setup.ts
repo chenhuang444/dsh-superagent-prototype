@@ -1,7 +1,7 @@
 /** Structured startup and configuration errors with the settings location where the operator can fix them. */
 import { fill } from './infra/text.ts'
 
-export type SetupPlace = 'deployment' | 'github' | 'gitlab' | 'feishu' | 'meego'
+export type SetupPlace = 'deployment' | 'github' | 'gitlab' | 'gerrit' | 'feishu' | 'meego'
 export const SETUP_PROBLEMS = {
   foreignFile: ['deployment', '{file} was not written by dsh-superagent; move it, or choose another state directory.'],
   gitTooOld: ['deployment', 'git does not read the github.com credential configuration dsh-superagent writes; dsh-superagent needs git 2.32 or later.'],
@@ -38,6 +38,23 @@ export const SETUP_PROBLEMS = {
   gitlabHostScopes: ['gitlab', 'The agent glab\'s token has the scopes {scopes}; personal mode needs api.'],
   gitlabWorkerScopes: ['gitlab', 'The worker glab\'s token must have exactly read_api and write_repository (read_repository and read_user allowed); extra: {extra}; missing: {missing}.'],
   gitlabGitTooOld: ['deployment', 'git does not read the {url} credential configuration dsh-superagent writes; dsh-superagent needs git 2.32 or later.'],
+  gerritUrlUnset: ['gerrit', 'The Gerrit Source names no Gerrit address.'],
+  gerritProjectUnset: ['gerrit', 'The Gerrit Source names no project.'],
+  gerritCredentialUnset: ['gerrit', 'The Gerrit Source names no credential file.'],
+  gerritCredentialMissing: ['gerrit', 'The Gerrit credential file was not found.'],
+  gerritCredentialFile: ['gerrit', 'The Gerrit credential file must be a regular file, readable only by its owner (0600), with {host} in netrc format: machine {host} login <user> password <secret>.'],
+  gerritAuthFailed: ['gerrit', 'Gerrit on {host} refused the credential (HTTP {status}); check the username and the HTTP password or auth token.'],
+  gerritNoAccount: ['gerrit', 'Gerrit on {host} did not report the account for this credential.'],
+  gerritProjectUnreadable: ['gerrit', '@{account} cannot read Gerrit project {project}.'],
+  gerritProjectUnreported: ['gerrit', 'Gerrit did not return project {project}.'],
+  gerritRepoReservedId: ['gerrit', 'The companion repository id {repo} is reserved ({reserved}); choose another id.'],
+  gerritRepoDuplicateId: ['gerrit', 'More than one repository has the id {repo}; every repository needs its own id.'],
+  gerritRepoDuplicateProject: ['gerrit', '{project} is configured more than once (repository {repo}); every repository needs its own project.'],
+  gerritRepoUnreadable: ['gerrit', '@{account} cannot read companion repository {repo} ({project}).'],
+  gerritRepoUnreported: ['gerrit', 'Gerrit did not return companion repository {repo} ({project}).'],
+  gerritCaInvalid: ['gerrit', 'The Gerrit CA file {file} is not a readable certificate file.'],
+  gerritPersonalServiceUser: ['gerrit', '@{account} is a Gerrit service user; personal identity needs your own account. Set Identity to dedicated to use the service account.'],
+  gerritHeadUnknown: ['gerrit', 'Gerrit did not report the default branch of {project}; set the default branch or check the project configuration.'],
   feishuCliFailed: ['feishu', 'The bot lark-cli does not work.'],
   feishuNoApp: ['feishu', 'auth status of the bot lark-cli did not report the app.'],
   feishuBotNotReady: ['feishu', 'The bot identity of app {app} is {status}; configure the app secret with lark-cli.'],

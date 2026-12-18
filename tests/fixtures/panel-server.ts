@@ -20,6 +20,7 @@ import { githubChannel } from '../../src/sources/github-trigger.ts'
 import { feishuKind } from '../../src/sources/feishu.ts'
 import { githubKind } from '../../src/sources/github.ts'
 import { gitlabKind } from '../../src/sources/gitlab.ts'
+import { gerritKind } from '../../src/sources/gerrit.ts'
 import type { Health } from '../../src/sources/host.ts'
 import { needsAttention, type WorkspaceRow } from '../../src/app/workspaces.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'
@@ -83,7 +84,7 @@ export const problemOf = (code: SetupCode, values: Record<string, string> = {}) 
 // The kinds' configurations differ, and the fake reads them only as the records the views carry.
 const KINDS = [feishuKind, githubKind] as unknown as SourceKind[]
 export const MACHINE = { stateDir: '/srv/dsh-superagent', promptMaxChars: 100000, admissionContextMaxPages: 10,
-  admissionContextTimeoutMs: 15000, forge: 'github' as 'github' | 'gitlab' }
+  admissionContextTimeoutMs: 15000, forge: 'github' as 'github' | 'gitlab' | 'gerrit' }
 
 type Settings = ReturnType<typeof SettingsSchema.parse>
 export interface PanelServer {
@@ -263,8 +264,9 @@ function initial(): PanelServer {
     health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], blocked: 0, failing: [],
     kinds: [...KINDS],
     setup: { machine: MACHINE, problem: null, feishuProblem: null, meegoProblem: null,
-      accounts: { repository: 'acme/widgets', agent: 'agent-bot', forge: { kind: 'github', login: 'agent-bot', repository: 'acme/widgets', web: 'https://github.com' }, feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
-        name: 'Widgets Bot' } } },
+      accounts: { repository: 'acme/widgets', agent: 'agent-bot', forge: { kind: 'github', login: 'agent-bot', repository: 'acme/widgets', web: 'https://github.com' },
+        connections: [{ id: 'github', forge: 'github', login: 'agent-bot', repository: 'acme/widgets', web: 'https://github.com' }],
+        feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot', name: 'Widgets Bot' } } },
     settings, revisions: { policy: 3, eval: 1, executor: 0 },
     prompts: { masterId: 'master', sections: TEAM_SECTIONS, skillName: SKILL_NAME.source, builtin: ['feishu', 'github'],
       skillPrefix: SKILL_PREFIX, revision: 0, current: { ...defaults, config: defaultPrompts() },
@@ -299,6 +301,15 @@ export function useGitlabSource(config: Partial<Record<string, unknown>> = {}): 
   server.kinds = [...KINDS, gitlabKind as unknown as SourceKind]
   server.settings = { ...server.settings, sources: { ...server.settings.sources, gitlab: { enabled: true,
     config: gitlabKind.schema.parse({ url: 'https://gitlab.example.com', project: 'acme/widgets', cli: 'glab-agent', ...config }) } } }
+}
+/**
+ * Adds the Gerrit Source to the fake server for a test that renders its settings, with config overrides on top of a valid
+ * primary project and credential path. The default fake lists only Feishu and GitHub, so other panel tests keep their two cards.
+ */
+export function useGerritSource(config: Partial<Record<string, unknown>> = {}): void {
+  server.kinds = [...KINDS, gerritKind as unknown as SourceKind]
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, gerrit: { enabled: true,
+    config: gerritKind.schema.parse({ url: 'https://gerrit.example.com', project: 'infra/widgets', credential: '/tmp/gerrit.netrc', ...config }) } } }
 }
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
 class Refusal { constructor(readonly status: 400 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }

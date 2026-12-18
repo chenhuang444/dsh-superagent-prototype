@@ -7,10 +7,30 @@
 - id: dsh-superagent
   config:
     stateDir: <absolute path, for example /home/me/.dsh/state/superagent>
-    # The code host: github (the default) or gitlab. For GitLab, uncomment this line and the two plugin toggles below,
-    # then set the address, project and agent glab on the GitLab Source.
+    # The primary code host: github (the default), gitlab or gerrit. Its Source plugin must be enabled; a GitHub or GitLab
+    # deployment that also enables and configures the Gerrit Source adds a Gerrit connection beside it
+    # (docs/006-deployment.md#multiple-code-hosts).
+    #
+    # GitLab deployment: uncomment `forge: gitlab` and the two plugin toggles below, then set the address, project and agent
+    # glab on the GitLab Source.
     # forge: gitlab
 # - id: dsh-superagent-gitlab
+#   disabled: false
+# - id: dsh-superagent-github
+#   disabled: true
+#
+# Gerrit deployment: uncomment `forge: gerrit` and the two plugin toggles below, then set the Gerrit Source fields.
+    # forge: gerrit
+# - id: dsh-superagent-gerrit
+#   disabled: false
+# - id: dsh-superagent-github
+#   disabled: true
+#
+# GitLab deployment with a Gerrit connection: uncomment `forge: gitlab` and all three plugin toggles below, then configure
+# both Sources.
+# - id: dsh-superagent-gitlab
+#   disabled: false
+# - id: dsh-superagent-gerrit
 #   disabled: false
 # - id: dsh-superagent-github
 #   disabled: true

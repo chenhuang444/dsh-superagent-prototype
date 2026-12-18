@@ -273,8 +273,9 @@ export class MasterAssessor implements Assessor {
       }
       else {
         // A repository read names its repository, defaulting to the source repository (or main); an unknown id lists the catalog.
+        // The repository's own forge reads it, so a Gerrit repository of a mixed deployment is read through Gerrit.
         const repo = repoOf(this.host.deployment, read.repo ?? sourceRepoOf(trigger) ?? 'main')
-        body = await forgeOf(this.host.deployment.forge).readPath(commands, repo, read.path!, read.resource === 'directory' ? 'directory' : 'file')
+        body = await forgeOf(repo.forge).readPath(commands, repo, read.path!, read.resource === 'directory' ? 'directory' : 'file')
       }
       snapshots.set(cacheKey, body)
       return textPage(read.resource, body, read.offset, 4000)

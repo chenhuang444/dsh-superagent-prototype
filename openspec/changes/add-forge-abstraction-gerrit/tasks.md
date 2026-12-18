@@ -1,4 +1,6 @@
 > 注（2026-12-17）：本 change 在 Context/Non-Goals/D1 中“单 forge、不预留多 forge 数据结构”的边界，就多仓库/多连接而言已被 `openspec/changes/add-multi-repo-ticket-groups` 取代/扩展（`RepoAccount.forge/source`、按仓库的 `ForgeReview`/`readPath`、组名作 Gerrit topic、按仓库 prepare/cleanup、组生命周期；见该 change D10）。本清单保留全部历史任务，不删除；Gerrit 实现与多 forge 组合仍待后续 Gerrit change。
+>
+> 注（2026-12-17，Gerrit 与多 forge 拆分）：剩余的 Gerrit 与多 forge 工作已拆分为 `openspec/changes/add-forge-connections` 与 `openspec/changes/add-gerrit-forge`，本清单中尚未勾选的 Gerrit 实现任务（传统一 forge 模型、worker `gerrit` 命令/`gerrit push`/官方 `commit-msg` 脚本、投票与新 change 唤醒、attention/CC 接收、按 topic 自动认领、`.gitreview`/跟踪分支推送目标、`_CHANGE_REF`、`accounts/self`/`access` 上传权限检查等）**已被新 change 取代，不再按本清单执行**；实现与验证以 `add-gerrit-forge/tasks.md` 为准。本清单的历史已勾选条目（抽象层/GitHub 基线）保留作记录。
 
 ## 1. 回归基线（只加测试，不改行为）
 

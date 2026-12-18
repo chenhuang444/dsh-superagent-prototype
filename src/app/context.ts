@@ -1,8 +1,9 @@
 /**
  * Built-in prompt sections, role policies, and transcript projections for orchestrator and worker Sessions.
- * The texts follow the deployment's forge: `prompts/<name>.md` is GitHub's text and the default of every forge, and
- * `prompts/forge/<forge>/<name>.md` takes its place under that forge. `useForgeTexts` selects the forge once, at startup; a
- * deployment has exactly one, so the module-level texts below read as that forge's.
+ * The texts follow a forge: `prompts/<name>.md` is GitHub's text and the default of every forge, and
+ * `prompts/forge/<forge>/<name>.md` takes its place under that forge. `useForgeTexts` selects the deployment's primary
+ * forge once, at startup, so the module-level texts below read as that forge's; a deployment with more than one code host
+ * composes each worker from `forgeTexts` of the worker's own repository forge instead (`Prompts` in `prompts.ts`).
  */
 import { existsSync } from 'node:fs'
 import { bundledSkills, promptFile } from './skill-files.ts'

@@ -1,30 +1,37 @@
 /** Executor Session tools for reading ticket context, acknowledging requests, managing threads, handing back out-of-scope triggers, messaging group peers, and reporting status. */
 import { z } from 'zod'
 import { liveTicket, ticketRepoId, ticketRepoRole, tierLabel, type EngineForExecutor, type Ticket } from '../../core/index.ts'
-import { repoOf } from '../../deployment.ts'
+import { accountOf, repoForTicket } from '../../deployment.ts'
+import { forgeOf } from '../../forge/index.ts'
 import { tierModel, workerSessionId } from '../../executor/dsh.ts'
 import { allowedSender } from '../../policy.ts'
 import { IM_WORDS } from '../../infra/text.ts'
 import { LIMITS } from '../../limits.ts'
-import type { Forge } from '../../forge/types.ts'
+import type { Forge, ForgeKind } from '../../forge/types.ts'
 import type { SourceContext } from '../../sources/host.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import { readResource, type ResourceHost } from '../resources.ts'
+import { ticketForge } from '../repos.ts'
 import type { Store } from '../store.ts'
 import { reportRelay, threadFollowedNotice } from '../notices.ts'
 import type { Sessions } from '../sessions.ts'
+import { gerritTools } from './gerrit.ts'
 import { gitlabTools } from './gitlab.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 export interface ExecutorToolsHost {
   readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'switchTier' | 'followForContext' | 'messagePeer'>
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'replyStatus' | 'atomic' | 'settings'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'replyStatus' | 'atomic' | 'settings' | 'groups'>
   readonly sessions: Pick<Sessions, 'relay' | 'notify' | 'selectModel'>
   readonly resources: ResourceHost
-  /** The deployment's forge, whose review rules govern claiming a reported review (a GitHub PR, a GitLab MR). */
+  /** The deployment's primary forge, whose review rules govern claiming a reported review on a single-forge host. */
   readonly forge: Forge
-  /** The context of the forge's Source, through which a claim binds the review's Thread. */
+  /** The context of the primary forge's Source, through which a claim binds the review's Thread. */
   readonly forgeContext: SourceContext
+  /** The forge of `kind`; absent on a single-forge host, which falls back to `forge`. */
+  forgeFor?(kind: ForgeKind): Forge
+  /** The Source context of `kind`; absent on a single-forge host, which falls back to `forgeContext`. */
+  forgeContextFor?(kind: ForgeKind): SourceContext
   /** The installed Source kinds, which check a followed Thread's id. */
   readonly sources: Pick<SourceRegistry, 'threadProblem'>
   sendReplies(): Promise<void>
@@ -36,12 +43,18 @@ interface ReportArgs {
 }
 export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
   const ticketId = ticket.id
-  const reviewParam = host.forge.review.param.name
+  const deployment = host.forgeContext.deployment
+  // The ticket's repository selects its forge, tools, review key and resource grammar; a single-forge host keeps its own.
+  const kind = ticketForge(deployment, ticket, host.forge.kind)
+  const forge = host.forgeFor?.(kind) ?? (host.forge.kind === kind ? host.forge : forgeOf(kind))
+  const context = host.forgeContextFor?.(kind) ?? host.forgeContext
+  const account = deployment.account?.kind === kind ? deployment.account : accountOf(deployment, kind)
+  const reviewParam = forge.review.param.name
   // The review parameter keeps its place among the others, so a GitHub deployment's schema stays as it was.
-  const reviewField = { [reviewParam]: z.number().int().positive().nullish().describe(host.forge.review.param.describe(host.forgeContext.deployment.account)) }
+  const reviewField = { [reviewParam]: z.number().int().positive().nullish().describe(forge.review.param.describe(account)) }
   return [
     readTool('Read one page of a resource of this ticket that the resource parameter lists. Follow next_offset, and next_resource where a page names one.',
-      true, (resource, offset, limit, signal) => readResource(host.resources, resource, offset, limit, ticketId, signal), host.resources.forge),
+      true, (resource, offset, limit, signal, forges) => readResource(host.resources, resource, offset, limit, ticketId, signal, forges), kind),
     tool({
       name: 'orchestrator_ack',
       description: 'Acknowledge one original human request before substantial work, as the replies section says; it posts as a reply to that message.',
@@ -59,7 +72,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       name: 'orchestrator_thread_unrelated',
       description: 'Stop following an attached thread that is not about this ticket, as the work section says; its own threads cannot be dropped.',
       schema: z.object({
-        thread: z.string().min(1).describe(`The thread key, which trigger/<id> of one of its messages shows as thread, such as feishu:<chat>:<root> or ${host.forge.threadExample}.`),
+        thread: z.string().min(1).describe(`The thread key, which trigger/<id> of one of its messages shows as thread, such as feishu:<chat>:<root> or ${forge.threadExample}.`),
         reason: z.string().trim().min(1).max(300).describe('One sentence on why the thread is not about this ticket.'),
       }).strict(),
       execute: async args => { host.engine.markUnrelated(ticketId, args.thread, args.reason); return { removed: true, thread: args.thread } },
@@ -68,12 +81,12 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       name: 'orchestrator_thread_follow',
       description: 'Follow a related thread, such as an Issue or another PR, for context only.',
       schema: z.object({
-        thread: z.string().describe(`Thread key, such as ${host.forge.threadExample}.`),
+        thread: z.string().describe(`Thread key, such as ${forge.threadExample}.`),
         reason: z.string().trim().min(1).max(300).describe('How it relates, in one sentence.'),
       }).strict(),
       execute: async args => host.store.atomic(() => {
         const at = args.thread.indexOf(':')
-        if (at < 1 || at === args.thread.length - 1) throw new Error(`A thread key is <source>:<id>, such as ${host.forge.threadExample}`)
+        if (at < 1 || at === args.thread.length - 1) throw new Error(`A thread key is <source>:<id>, such as ${forge.threadExample}`)
         const ref = { source: args.thread.slice(0, at), id: args.thread.slice(at + 1) }
         const problem = host.sources.threadProblem(ref.source, ref.id)
         if (problem) throw new Error(problem)
@@ -137,12 +150,12 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         const number = args[reviewParam] as number | null | undefined
         if (number != null && current.mandate.answer) throw new Error(`This ticket only answers a question and changes no code; omit ${reviewParam}`)
         if (number != null && ticketRepoRole(current) === 'context') throw new Error(`This context-repository ticket only reads repository ${ticketRepoId(current)} and binds no review; omit ${reviewParam} and report ready or dropped`)
-        const { review } = host.forge
-        // The review lives in this ticket's own repository, not the deployment's primary one.
-        const read = number != null ? await review.read(host.forgeContext, repoOf(host.forgeContext.deployment, ticketRepoId(current)), number, signal) : undefined
+        const { review } = forge
+        // The review lives in this ticket's own repository, not the deployment's primary one, and follows that repository's forge.
+        const read = number != null ? await review.read(context, repoForTicket(context.deployment, current), number, signal) : undefined
         // Claim the review, record the report, and queue the relay atomically so a rejected claim or invalid report leaves no partial state, and a recorded report always reaches the main Session.
         return host.store.atomic(() => {
-          const refused = read !== undefined ? review.claim(host.forgeContext, ticketId, read) : undefined
+          const refused = read !== undefined ? review.claim(context, ticketId, read) : undefined
           if (refused) throw new Error(refused)
           const report = { state: args.state, summary: args.summary, ...(args.human_action !== undefined ? { question: args.human_action } : {}),
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
@@ -168,7 +181,9 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         return { sent: true, to_ticket_id: sent.ticketId }
       },
     })] : [],
-    // A GitLab worker writes to GitLab only through the host, which marks and signs what it posts.
-    ...host.forge.kind === 'gitlab' ? gitlabTools(host.forgeContext, ticketId) : [],
+    // A GitLab worker writes to GitLab, and a Gerrit worker to Gerrit, only through the host, which marks and signs what it posts.
+    ...kind === 'gitlab' ? gitlabTools(context, ticketId) : [],
+    ...kind === 'gerrit' ? gerritTools(context, ticketId,
+      { groupName: ticket.groupId ? host.store.groups.get(ticket.groupId)?.name : undefined }) : [],
   ]
 }

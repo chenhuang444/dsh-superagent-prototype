@@ -58,7 +58,9 @@ Worker subagents, including nested ones, use DeepSeek Harness's `standard` prese
 
 Before the first Assignment, if the Ticket directory does not exist, the prepare command runs once with `sh` in the execution root. It has ten minutes to finish. Without a prepare command, the worker starts in an empty directory.
 
-Each Ticket runs the prepare command once for its own directory, with its own repository and role in the execution variables. A repository may set a prepare command that overrides the global one for its Tickets; without one, the global `executor.prepare` runs. The same choice applies to a repository's cleanup command. A prepare command that serves several repositories can branch on `$DSH_SUPERAGENT_REPO_ID`.
+Each Ticket runs the prepare command once for its own directory, with its own repository and role in the execution variables. A repository may set a prepare command that overrides the global one for its Tickets; without one, the global `executor.prepare` runs. The same choice applies to a repository's cleanup command. A prepare command that serves several repositories can branch on `$DSH_SUPERAGENT_REPO_ID`. In a deployment with more than one code host, the global prepare and cleanup belong to the primary forge's repositories: a repository of the added Gerrit connection runs only its own prepare command, or none, and only its own cleanup command, or none.
+
+For a Gerrit Ticket, the host prepares the workspace before the prepare command runs, whenever the Ticket directory is missing (a first launch or a rebuild after cleanup). It keeps a bare mirror of each Gerrit repository under `<stateDir>/gerrit-mirrors/<repoId>.git`, fetches the project's branches into it with the host's netrc credential, and clones the mirror into the missing directory, checks out the repository's default branch and switches to a local branch named after the Ticket's short name. A directory that already holds files is left as it is, so a retry keeps the worker's commits. The prepare command then runs as usual and can read the mirror path from `$DSH_SUPERAGENT_GERRIT_MIRROR`; a Gerrit Ticket needs no prepare command to get a checkout. The mirror is fetched only at that preparation: a later launch whose directory exists is not prepared again, and the mirror is never fetched while a worker runs, so a worker's view of it can lag behind Gerrit; `orchestrator_read` reads the change's current messages and comments from Gerrit itself. A mirror fetch or clone failure fails preparation as a failed prepare command does; a clone or checkout that fails after creating the directory removes the partial directory, so a retry prepares it again. The host's git runs with hooks disabled and refuses a Gerrit credential prompt. Workers never receive the Gerrit credential or a Gerrit CLI, and never push to Gerrit directly.
 
 Before a Group Ticket's prepare command runs, the host makes sure the Group's shared directory exists, recreating it if it was removed. A failed command fails the Ticket and records its output. A retry or a person's message on one of the Ticket's Threads tries preparation again. A typical command uses `git worktree` to create a checkout. A pull request belongs to the Ticket when its branch's last path segment matches the Ticket's short name.
 
@@ -66,9 +68,9 @@ Before a Group Ticket's prepare command runs, the host makes sure the Group's sh
 
 A Ticket directory stays after its Ticket ends. With a cleanup command set, dsh-superagent removes the directory once the Ticket has been ended for the retention period, seven days by default. The period counts from the Ticket's latest end: a Ticket that resumes and ends again starts it anew. An automatic pass looks at every directory under the execution root at start, every hour and whenever a Ticket is accepted. It holds no worker slot and waits while processing is paused or setup is incomplete.
 
-The pass runs the cleanup command with `sh` in the execution root, with the Ticket's execution variables, for at most ten minutes. A repository's own cleanup command overrides the global one for its Tickets; a directory no Ticket names uses the global command. It skips a directory whose tracked files have uncommitted changes, and one whose Ticket a person's message waits to resume; untracked files do not stop it. The command should remove the directory and keep the branch, for example `git -C /home/me/src/widgets worktree remove --force "$DSH_SUPERAGENT_DIR"`. A command that fails, or finishes and leaves the directory, records its output, and the pass does not run the same command on it again. Without a cleanup command, nothing is cleaned automatically.
+The pass runs the cleanup command with `sh` in the execution root, with the Ticket's execution variables, for at most ten minutes. A repository's own cleanup command overrides the global one for its Tickets; in a deployment with more than one code host, a repository of the added Gerrit connection uses only its own cleanup command, and the global cleanup is not run for it. A directory no Ticket names uses the global command. It skips a directory whose tracked files have uncommitted changes, and one whose Ticket a person's message waits to resume; untracked files do not stop it. The command should remove the directory and keep the branch, for example `git -C /home/me/src/widgets worktree remove --force "$DSH_SUPERAGENT_DIR"` for a GitHub or GitLab workspace. A Gerrit workspace is a plain clone from the host mirror, not a worktree of a local clone, so its cleanup command is typically `rm -rf -- "$DSH_SUPERAGENT_DIR"`; in a deployment with more than one code host, a Gerrit repository runs only its own cleanup command, never the global one. A command that fails, or finishes and leaves the directory, records its output, and the pass does not run the same command on it again. Without a cleanup command, nothing is cleaned automatically.
 
-A Group's shared directory lies under `<stateDir>/groups`, apart from the Ticket directories, and is never cleaned with them: removing one Ticket's directory leaves the Group's files for its other Tickets.
+A Group's shared directory lies under `<stateDir>/groups`, apart from the Ticket directories, and is never cleaned with them: removing one Ticket's directory leaves the Group's files for its other Tickets. The host's Gerrit mirrors under `<stateDir>/gerrit-mirrors` lie outside the Ticket directories too and are never cleaned with them; a missing mirror is fetched again when a Gerrit Ticket is prepared. A cleaned Gerrit Ticket directory is rebuilt from the mirror at the repository's default branch: commits that were never uploaded to Gerrit are not recovered, so upload work that should outlive the directory.
 
 The Workspaces view of the Execution status lists each directory with its Ticket and Executor, its git state and size from the last scan, and its cleanup state. A person can clean a directory now, before its retention period ends, or force a cleanup. A forced cleanup also discards uncommitted changes, and removes the directory itself when the command fails or leaves it. A directory no Ticket names is listed as orphaned; its cleanup command receives an empty `DSH_SUPERAGENT_TICKET`. A directory whose Ticket is open cannot be cleaned. A launch of a Ticket waits for a cleanup of its directory that runs.
 
@@ -94,6 +96,26 @@ The configured concurrency limit applies to these slots, with one extra slot for
 
 Other Inputs, such as CI results, wait for a normal slot. A launch waits in `working / queued` until a slot is free. Launches run concurrently, so a slow prepare command delays only its own Ticket.
 
+### Gerrit writes through the host
+
+A Gerrit Ticket's worker has no Gerrit credential, no `gerrit` CLI and no git credential for the Gerrit server. Its Session gets the `gerrit_*` tools; a GitLab Ticket's Session gets `gitlab_*` instead, and no Session gets both. Every Gerrit write is made by the host under the deployment's Gerrit account, in the Ticket's repository and on the changes the Ticket may act on: its source change, the change the host uploaded for it, and the changes it follows other than for context only. A `context` Ticket may only reply (`gerrit_reply`) on its source change or the changes it follows; it binds no change, and an answer-only Ticket uploads nothing. Every tool rereads the Ticket, so a change bound later is in scope at once, and refuses an ended Ticket.
+
+| Tool | What it does |
+| --- | --- |
+| `gerrit_upload` | Uploads the Ticket's single commit from its ticket branch; takes no arguments. The host checks that the worktree is clean, the branch is the Ticket's, the author and committer emails are among the Gerrit account's, and the branch adds exactly one non-merge commit on top of the target branch (the repository's default branch, fetched fresh from Gerrit). It adds a `Change-Id` when the commit has none, pushes `refs/for/<default branch>%topic=<topic>` (the requirement group's name in a group, else the Ticket's short name) and nothing else, reads the change back by `Change-Id`, verifies it, records it in `KV.gerrit.upload` and binds it to the Ticket. It returns `change_number`, `url`, `patchset` and `reused`. Calling it again for the commit already at the change's current revision returns the change without pushing; an amended commit with the recorded `Change-Id` uploads a new patchset of the same change. A Ticket whose origin is a Gerrit change comments only: `gerrit_upload` refuses it, so it neither creates another change nor uploads a patchset to the source change; reply or resolve on the source change instead. |
+| `gerrit_reply` | Posts a change-level message, or with `comment_id` an inline reply in that comment's thread. Writes are signed and tagged; the call is deduplicated by tag, so a retry returns the earlier `message_id`, `url` and `reused: true`. |
+| `gerrit_resolve` | Resolves (`unresolved: false`, default) or reopens an inline comment thread with an empty tagged inline reply. It casts no vote. |
+| `gerrit_add_reviewer` | Adds a person as reviewer of a change the Ticket may act on. A service account is refused. It casts no vote; the prompt asks the worker to say a review was requested only after the tool confirms it. |
+| `gerrit_request_attention` | Adds a person to the change's attention set with a one-sentence reason. The person must already be a reviewer, CC, uploader or owner of the change, as Gerrit requires; a service account is refused. |
+
+No tool casts a vote (`Code-Review`, `Verified` or any label), submits, abandons or restores a change, merges it, or calls a raw Gerrit write API; `postReview` sends only a message, inline comments, the host tag and notification/dedupe flags. A person reviews, votes, submits or abandons every change. The host also never edits a change's `Change-Id`, topic, status or project configuration; a change topic is set only on upload.
+
+A change that started the Ticket is its source change: it is bound by reporting its `change_number`, and a source-change Ticket comments only (`gerrit_upload` refuses it); it is commented on with `gerrit_reply`, resolved with `gerrit_resolve`, and may receive reviewers or attention requests. An uploaded change is bound to the Ticket that uploaded it through the host's upload record; another Ticket cannot claim it. Each Ticket binds at most one change per repository, and one change binds to at most one open Ticket. A change that has already been submitted or abandoned is validated but not bound; the next poll reports its end instead.
+
+Under `personal`, the host signs every comment and reply it posts with the `[superagent]` first line and the footer, and tags every review with `dsh-superagent:<id>`; under `dedicated` it adds neither prefix nor footer but still tags its reviews for dedupe and ownership. Commit messages and change descriptions never receive that prefix or footer. Neither is an address: a person quoting either writes as themselves, and under `personal` only a line starting with the trigger word and a colon (or, under `dedicated`, a mention of the service account) addresses the agent.
+
+The host's Git mirror fetches branches only: Git LFS objects and submodules are not fetched or initialized, so a Gerrit Ticket works with ordinary Git objects and should not rely on LFS content or submodule checkouts; the upload pushes only the commit's Git objects.
+
 ### Execution variables
 
 The prepare command and Executor instructions receive the same execution variables. The command reads environment variables; the Executor reads their values and descriptions in its prompt. None contains credentials.
@@ -110,20 +132,24 @@ The prepare command and Executor instructions receive the same execution variabl
 | `DSH_SUPERAGENT_GITLAB_URL`, `DSH_SUPERAGENT_GITLAB_ACCOUNT`, `DSH_SUPERAGENT_GITLAB_IDENTITY`, `DSH_SUPERAGENT_GITLAB_TRIGGER`, `DSH_SUPERAGENT_GITLAB_COMMIT_EMAIL` | GitLab | The server's address, the agent account and its identity mode, the trigger word under `personal`, and the commit email |
 | `DSH_SUPERAGENT_GITLAB_PROJECT`, `DSH_SUPERAGENT_GITLAB_PROJECT_ID` | GitLab | The project path (`group/name`) and numeric id of the Ticket's repository; the primary repository when there is no Ticket |
 | `DSH_SUPERAGENT_GITLAB_ISSUE_IID`, `DSH_SUPERAGENT_GITLAB_MR_IID`, `DSH_SUPERAGENT_GITLAB_MR_HEAD` | GitLab | The Issue or merge request that started the Ticket, and its head ref when it is a merge request |
+| `DSH_SUPERAGENT_GERRIT_URL`, `DSH_SUPERAGENT_GERRIT_ACCOUNT`, `DSH_SUPERAGENT_GERRIT_IDENTITY`, `DSH_SUPERAGENT_GERRIT_TRIGGER`, `DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL` | Gerrit | The server's address, the agent account and its identity mode, the trigger word under `personal`, and the commit email |
+| `DSH_SUPERAGENT_GERRIT_PROJECT` | Gerrit | The project of the Ticket's repository, or the primary Gerrit project when there is no Ticket |
+| `DSH_SUPERAGENT_GERRIT_CHANGE`, `DSH_SUPERAGENT_GERRIT_CHANGE_URL` | Gerrit | The source change that started the Ticket and its web page; empty when the Ticket did not start on a Gerrit change |
+| `DSH_SUPERAGENT_GERRIT_TOPIC`, `DSH_SUPERAGENT_GERRIT_MIRROR` | Gerrit | The topic the host sets on the Ticket's change (the Group's name in a requirement group, else the Ticket's short name), and the host's read-only bare mirror of the Ticket's repository |
 | `DSH_SUPERAGENT_FEISHU_BOT`, `DSH_SUPERAGENT_FEISHU_CHAT` | Feishu | The bot, and the chat that started the Ticket |
 | `DSH_SUPERAGENT_MEEGO_ITEM`, `DSH_SUPERAGENT_MEEGO_TRIGGER` | Feishu Project | The link of the work item that started the Ticket, empty otherwise, and the trigger word |
 
-A Ticket of the primary repository outside a Group gets none of the repository or group variables, so a single-repository deployment's variables are unchanged. `DSH_SUPERAGENT_NAME` is the group name on a Group's primary Ticket and the Ticket's own short name on a peer; `DSH_SUPERAGENT_TICKET` is always the Ticket's own id. `DSH_SUPERAGENT_GITLAB_PROJECT` and `DSH_SUPERAGENT_GITLAB_PROJECT_ID` name the Ticket's own repository, so a worker's `glab` and git commands use that repository's project; the other GitLab variables keep their meaning.
+A Ticket of the primary repository outside a Group gets none of the repository or group variables, so a single-repository deployment's variables are unchanged. `DSH_SUPERAGENT_NAME` is the group name on a Group's primary Ticket and the Ticket's own short name on a peer; `DSH_SUPERAGENT_TICKET` is always the Ticket's own id. `DSH_SUPERAGENT_GITLAB_PROJECT` and `DSH_SUPERAGENT_GITLAB_PROJECT_ID` name the Ticket's own repository, so a worker's `glab` and git commands use that repository's project; the other GitLab variables keep their meaning. GitLab variables are filled only for a Ticket whose repository is GitLab, and Gerrit variables only for a Ticket whose repository is Gerrit: a Ticket of the other forge gets empty values, so a prepare command that branches on `$DSH_SUPERAGENT_REPO_ID` never reads one forge's project from the other's variable. In the deployment-wide environment (no Ticket), only the primary forge's variables carry values and another connection's are empty.
 
 Ticket-specific values come from its Execution, its Group, its repository and its originating Trigger. Other values come from the current deployment settings. Only the panel can change execution environment settings; text sent to the main Session cannot change the configured shell command.
 
-Workers reach GitHub through the agent account's `gh`, GitLab through the agent's `glab`, and Feishu through the bot's `lark-cli`. Blocked commands fail when invoked by name.
+Workers reach GitHub through the agent account's `gh`, GitLab through the agent's `glab`, and Feishu through the bot's `lark-cli`. A Gerrit worker has no Gerrit CLI and no Gerrit credential: its Gerrit writes go through the host's `gerrit_*` tools, and reads come from `orchestrator_read` and the local mirror. Blocked commands fail when invoked by name. On a Gerrit-only deployment, `gh` and `glab` fail with a message pointing at the `gerrit_*` tools; on a GitLab-plus-Gerrit deployment, GitLab's `glab` and its `gh` failure message remain.
 
 These wrappers and directories establish defaults, not a security boundary. A worker can still execute a program by absolute path.
 
 ## Merging
 
-Auto-merge is governed by the **Delivery requirements** prompt. The host has no merge-specific decision logic.
+On GitHub and GitLab, auto-merge is governed by the **Delivery requirements** prompt. The host has no merge-specific decision logic.
 
 By default, the Executor never enables auto-merge as the agent account: GitHub attributes the merge to whoever enabled it. Delivery requirements must name another account's CLI for merging. Without one, people merge the pull request.
 
@@ -131,9 +157,11 @@ The default instructions allow auto-merge only for a pull request opened for the
 
 Reviews without a body, such as approvals, also arrive as Triggers and can wake an Executor waiting for review. These instructions govern the agent, not GitHub's merge rules. To enforce approvals, require them in branch protection and dismiss stale approvals. Omit the merge CLI or remove the auto-merge paragraph to require manual merging.
 
+On Gerrit there is no auto-merge and no merge tool. The host never votes, submits, abandons or merges a change; a worker reports `ready` with the change's URL and `change_number`, and a person reviews, votes and submits or abandons it. Submission ends the Ticket as merged and abandonment ends it as closed. Delivery requirements for a Gerrit deployment should say that a person submits, and that a submission completes the request. A Gerrit instance's `submitWholeTopic` can let a person submit a topic's changes together; the host neither sets nor relies on it, and people choose the order in which changes land.
+
 ## How a Ticket ends
 
-- **Ready without a pull request:** a `ready` Report ends the Ticket as completed.
+- **Ready without a review:** a `ready` Report ends the Ticket as completed when it follows no open review: no pull request, merge request or Gerrit change.
 - **Nothing to do:** an Executor that finds no work for a person to act on, such as a request that does not reproduce or is superseded, reports `dropped`. The Ticket ends without a message, unless a matched rule asks for one, and a person's later message on its Threads resumes it.
 - **In a Group:** a Ticket ends by the same rules on its own; its end wakes its live peers, and the Group ends once every Ticket ended. Notices and the final result follow the Group's rules below.
 
@@ -148,6 +176,14 @@ A close does not end the Ticket while resumed, retried or recovered work is unfi
 Chat Channels receive one final notice about the pull-request outcome. GitHub already displays the outcome on the pull request itself. Removing a Ticket's Subscription to a pull request also stops it following that pull request.
 
 "Awaiting review" therefore means a `ready` Report with a pull request.
+
+### Gerrit changes
+
+A Gerrit Ticket follows the change it started from once its Executor reports its `change_number`, and the change the host uploaded for it. The host binds at most one change per Ticket and repository; a change that already ended is validated but not bound, and the next poll reports its end. A source-change Ticket comments only and refuses uploads; an uploaded change belongs to the Ticket named in the host's upload record.
+
+The Ticket is done when its change is submitted (`merged`) or abandoned (`closed`). A merge or abandonment does not end the Ticket while resumed, retried or recovered work is unfinished; the same follow-up conditions as for pull requests apply, and a later `ready` Report ends it once that work is done. The Ticket keeps its Subscription to the change, so a person's addressed comment later can resume it; an unaddressed comment, pure vote or label change never does.
+
+Chat Channels receive one final notice about a submitted or abandoned change: a Markdown link to the change page named `!12` (or `<repo>!<n>` for a companion repository), followed by `has merged.` or `was closed without merging.` in the request's language. The Gerrit change page shows the submitted or abandoned state itself, so no notice is posted on the change. The post is idempotent per Ticket, Channel and outcome.
 
 ### Follow-ups and context Threads
 
@@ -165,7 +201,9 @@ Sources poll subscribed Threads while a live Ticket subscribes, and for two week
 
 An accept that names more than one repository creates a Group, with one Ticket per repository in the declared order. Only the first Ticket is primary; the rest are its peers. The primary Ticket owns the source Threads: it acknowledges the request once and decides follow-ups there. Peer Tickets subscribe to the same source Threads for context only, so later messages reach them as context without giving them follow-up ownership, resuming them or letting them acknowledge there. A comment on a peer's own review Thread reaches that peer's worker alone. Follow-ups on the source Thread are the primary worker's to decide; anything a peer must do goes to it through `orchestrator_group_message`, or back to the main Session through a hand-back.
 
-Each Ticket works only in its own repository and role. A `change` Ticket edits its repository and opens or follows its review. A `context` Ticket reads its repository for reference and changes nothing: `orchestrator_report` refuses a review number on it, the host refuses its GitLab write tools other than `gitlab_reply` on its own repository's Issues and merge requests, and its `ready` or `dropped` Report ends it at once without waiting for a review. The role is not a process boundary: a `context` worker still runs as the operator's OS user and can reach the repository directly, as any worker can. An `answer` Ticket in a Group stays read-only and ends with its answer, like any answer Ticket.
+Each Ticket works only in its own repository and role. A `change` Ticket edits its repository and opens or follows its review. A `context` Ticket reads its repository for reference and changes nothing: `orchestrator_report` refuses a review number on it, the host refuses its GitLab write tools other than `gitlab_reply` on its own repository's Issues and merge requests, and on Gerrit its `gerrit_upload`, `gerrit_resolve`, `gerrit_add_reviewer` and `gerrit_request_attention`, allowing only `gerrit_reply` on its source change or changes it follows; its `ready` or `dropped` Report ends it at once without waiting for a review. The role is not a process boundary: a `context` worker still runs as the operator's OS user and can reach the repository directly, as any worker can. An `answer` Ticket in a Group stays read-only, uploads no change and ends with its answer, like any answer Ticket.
+
+On Gerrit, a `change` Ticket uploads its own change in its own repository, and the host sets every change of the Group to the Group's name as its topic; a Ticket started from an existing Gerrit change comments only and uploads nothing. A Group may span repositories of different code hosts: each Ticket keeps its own forge's review, tools and end notice, and people decide the order in which changes across repositories and code hosts are submitted or merged. The host neither submits nor merges a change and does not rely on `submitWholeTopic`.
 
 ### Peer messages and the shared directory
 
@@ -181,7 +219,7 @@ The worker prompt ends with a dynamic requirement group section: the Group's id,
 
 Each Ticket ends by the rules above. When a Ticket ends, every live peer gets a `peer` Input with `event: 'ended'`: which Ticket and repository ended, its outcome, and its last summary or reason. It wakes the peer's worker, so a consumer can go on when a base library's merge request merges first: its Ticket ends, the consumer bumps the dependency to the released version and opens its own merge request, and the Group waits for that Ticket too. The ending event is not a person's authorization and does not end a `blocked` or `failed` hold. The Group ends when every Ticket has ended. Its outcome is the common outcome when all agree, `completed` when all are `completed` or `merged`, and `mixed` otherwise. A person's message that resumes an ended Ticket deletes the Group's end, so the Group ends again when that Ticket ends again.
 
-A Group's Tickets do not each produce a chat terminal notice or a `ticket_ended` notice to the main Session. When the Group ends, the host sends the main Session a `group_ended` relay that wakes it: the group card (its id, name, directory, ended outcome, and each repository's ticket, role, state, end and read pointer) and each member Ticket's card, with a note asking for the Group's one result. If at least one Ticket ended with its review merged or closed, the host also sends one merged terminal notice per chat Channel, naming each review once as a link, for example `MR !12 has merged. web!34 has merged.`; a companion repository's review is named `<repo>!<iid>` and links to that repository's project. A reopened Group that ends again gets a new relay; the terminal notice is still sent once per Group, Channel and outcome.
+A Group's Tickets do not each produce a chat terminal notice or a `ticket_ended` notice to the main Session. When the Group ends, the host sends the main Session a `group_ended` relay that wakes it: the group card (its id, name, directory, ended outcome, and each repository's ticket, role, state, end and read pointer) and each member Ticket's card, with a note asking for the Group's one result. If at least one Ticket ended with its review merged or closed, the host also sends one merged terminal notice per chat Channel, naming each review once as a link, for example `MR !12 has merged. web!34 has merged.`; a companion repository's review is named `<repo>!<iid>` and links to that repository's project. A Gerrit change is named `!12` (or `<repo>!34` for a companion repository's change) and linked to its change page, followed by `has merged.` or `was closed without merging.`; the Gerrit channel itself gets no end notice. A reopened Group that ends again gets a new relay; the terminal notice is still sent once per Group, Channel and outcome.
 
 `orchestrator_reply purpose=result` on a Ticket of a Group is refused until the Group ended (`groupNotReady`). After it ended, any member Ticket's id may be used; the result goes once to the primary Ticket's source conversation, and the same text is not delivered twice across retries or across the Group's Tickets. No final result goes out while the Group is still running, even after a worker reports `ready`: each worker reports only its own part, and the main Session sends the Group's one result after `group_ended`. A Group whose Tickets all ended `dropped` gets no result when the matched rules ask for no message.
 
@@ -208,7 +246,7 @@ Available while an open Ticket is in `person / delivery`, `person / blocked` or 
 
 Once a person's message reached a blocked or failed Ticket, the Executor has the message, so the Ticket shows as working, or as queued when a failed launch starts again, and offers no retry, unless delivering that message failed.
 
-A retry ends the current Assignment and starts a new one in the same Executor Session, directory, branch and pull request.
+A retry ends the current Assignment and starts a new one in the same Executor Session, directory, branch and review (pull request, merge request or Gerrit change).
 
 The Executor model applies only when a Session is created; an existing Session keeps its model.
 
@@ -222,7 +260,7 @@ A ticket can also change tier while it works. When tiers are configured, the wor
 
 ### Restart
 
-Running Assignments end with "host restarted" and new ones start with a recovery note that tells the Executor to check its directory, git history and GitHub before repeating any outside action, oldest Ticket first.
+Running Assignments end with "host restarted" and new ones start with a recovery note that tells the Executor to check its directory, git history and code host before repeating any outside action, oldest Ticket first.
 
 Assignments that are waiting, ready, blocked or failed stay as they are, unless an Input reached them after that Report, in which case they start again too.
 
@@ -249,6 +287,8 @@ A notified Issue or pull request whose reads keep failing is dropped a day after
 Its read position stays where it was, so a later notification or a poll of its Thread reads what the failed reads missed.
 
 The Feishu event consumer reports every failure, and polling of subscribed topics keeps each failure on its Thread.
+
+On Gerrit, each repository, followed change and subscribed Thread is read on its own: a failed read keeps its error on the change's Thread and is retried on the next poll. The round reports an error once `failuresBeforeError` rounds fail in a row (1 to 20, default 3), and any successful round resets the count. A change Gerrit answers 404 for is named as gone and does not fail the round. A repository's cursor stays at one second before the oldest failed change so the next round reads it again; Trigger ids deduplicate the overlap.
 
 A malformed item in a GitHub list or a Feishu page is skipped, and the Source's state counts it.
 ### Channel failure

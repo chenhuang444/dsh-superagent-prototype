@@ -57,10 +57,14 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
 const FORGE_RESOURCES: Readonly<Record<ForgeKind, { name: string; holds: string; executor: true }>> = {
   github: RESOURCES.at(-1)! as { name: string; holds: string; executor: true },
   gitlab: { name: 'gitlab/…', holds: 'a GitLab original, as the dsh-superagent-gitlab skill describes', executor: true },
+  gerrit: { name: 'gerrit/…', holds: 'a Gerrit original, as the dsh-superagent-gerrit skill describes', executor: true },
 }
-/** The resources of a deployment whose code host is `forge`: the common ones, Feishu's and the forge's originals. */
-export const resourcesOf = (forge: ForgeKind = 'github') => [...RESOURCES.slice(0, -1), FORGE_RESOURCES[forge]]
-export const resourceGrammar = (executor: boolean, forge: ForgeKind = 'github'): string => resourcesOf(forge).filter(resource => !executor || resource.executor)
+/** The forges whose originals `orchestrator_read` serves: one forge, or every active forge (primary first). */
+export type ForgeSelection = ForgeKind | readonly ForgeKind[]
+const forgeList = (forge: ForgeSelection): ForgeKind[] => Array.isArray(forge) ? [...new Set(forge as readonly ForgeKind[])] : [forge as ForgeKind]
+/** The resources of a deployment whose code hosts are `forge`: the common ones, Feishu's and each selected forge's originals. */
+export const resourcesOf = (forge: ForgeSelection = 'github') => [...RESOURCES.slice(0, -1), ...forgeList(forge).map(kind => FORGE_RESOURCES[kind])]
+export const resourceGrammar = (executor: boolean, forge: ForgeSelection = 'github'): string => resourcesOf(forge).filter(resource => !executor || resource.executor)
   .map(resource => `${resource.name}: ${resource.holds}`).join('; ')
 
 export interface ResourceHost {
@@ -68,8 +72,10 @@ export interface ResourceHost {
   readonly pages: TextCache
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'skills' | 'defaultChanged'>
   readonly commands: Commands
-  /** The deployment's code host, whose originals `orchestrator_read` serves. */
+  /** The deployment's primary code host; legacy single-forge hosts state only this. */
   readonly forge: ForgeKind
+  /** Every active code host, primary first; when absent, only `forge`'s originals are served. */
+  readonly forges?: readonly ForgeKind[]
   readonly masterId: string
   readonly context: Context
   promptVersion(sessionId: string): PromptVersion
@@ -85,6 +91,8 @@ export interface MainResourceHost extends ResourceHost {
 interface Read {
   host: ResourceHost; resource: string; rest: string; offset: number; limit?: number
   sessionId: string; ticketId?: string; signal?: AbortSignal
+  /** The forges whose originals this read may serve: a ticket's own forge, or all active forges from the main Session. */
+  forges?: readonly ForgeKind[]
 }
 type Route = readonly [name: string, read: (read: Read) => unknown]
 
@@ -109,7 +117,10 @@ const trigger = (host: ResourceHost, id: string, ticketId?: string): Trigger => 
   if (ticketId && (!ticket || !readable(host, ticket, found))) throw new UserError('notReached')
   return found
 }
-const SOURCE_NAMES: Readonly<Record<string, string>> = { feishu: 'Feishu', github: 'GitHub', gitlab: 'GitLab' }
+const SOURCE_NAMES: Readonly<Record<string, string>> = { feishu: 'Feishu', github: 'GitHub', gitlab: 'GitLab', gerrit: 'Gerrit' }
+/** The code hosts whose originals a read serves: the read's own selection, else the host's active forges, else its primary. */
+const servedForges = ({ host, forges }: Pick<Read, 'host' | 'forges'>): ForgeKind[] =>
+  forges?.length ? [...forges] : host.forges?.length ? [...host.forges] : [host.forge]
 /** Fetch and cache a source resource on offset 0, serving subsequent offsets from the session cache. */
 async function sourcePage(read: Read, source: string, fetch: () => Promise<unknown>) {
   const { host, resource, offset, sessionId } = read
@@ -176,7 +187,7 @@ const ROUTES: readonly Route[] = [
   ['settings/', read => text(read, JSON.stringify(main(read).settings.block(read.rest)))],
   ['prompts', read => {
     const host = main(read), current = host.prompts.current(), status = host.sessions.status()
-    const history = host.prompts.history(read.offset, Math.min(read.limit ?? 20, 50)), skills = host.prompts.skills(current.config).map(([name]) => name)
+    const history = host.prompts.history(read.offset, Math.min(read.limit ?? 20, 50)), skills = host.prompts.skills(current.config, undefined, true).map(([name]) => name)
     // The built-in parts whose text changed since the team overrode them, and those this version no longer has, which the
     // panel shows and the next save drops.
     const changes = host.prompts.defaultChanged(current.config)
@@ -225,8 +236,8 @@ const ROUTES: readonly Route[] = [
     const commands = read.host.commands.withSignal(read.signal)
     return sourcePage(read, 'feishu', () => feishuRead(commands, ref, read.resource, read.host.feishuPageSize()))
   }],
-  ...(['github', 'gitlab'] as const).map((kind): Route => [`${kind}/`, read => {
-    if (read.host.forge !== kind) throw new Error('Unknown context resource')
+  ...(['github', 'gitlab', 'gerrit'] as const).map((kind): Route => [`${kind}/`, read => {
+    if (!servedForges(read).includes(kind)) throw new Error('Unknown context resource')
     return sourcePage(read, kind, () => forgeOf(kind).resource.read(read.host.commands.withSignal(read.signal), read.resource))
   }]),
   ['trigger/', async read => {
@@ -319,12 +330,12 @@ const ROUTES: readonly Route[] = [
  * Legacy prefixes (`event/`, `task/`, `observation/`) remain accepted so references in older Session history stay readable.
  */
 export async function readResource(host: ResourceHost, resource: string, offset: number, limit: number | undefined, ticketId?: string,
-  signal?: AbortSignal) {
+  signal?: AbortSignal, forges?: readonly ForgeKind[]) {
   const name = resource.replace(/^event\//, 'trigger/').replace(/^task\//, 'ticket/').replace(/^observation\//, 'decision/')
   const route = ROUTES.find(([route]) => route.endsWith('/') ? name.startsWith(route) : name === route)
   if (!route) throw new Error('Unknown context resource')
   const sessionId = ticketId ? workerSessionId(ticketId) : host.masterId
   const rest = route[0].endsWith('/') ? name.slice(route[0].length) : ''
   return route[1]({ host, resource: name, rest, offset, sessionId, ...limit ? { limit } : {}, ...ticketId ? { ticketId } : {},
-    ...signal ? { signal } : {} })
+    ...signal ? { signal } : {}, ...forges?.length ? { forges } : {} })
 }

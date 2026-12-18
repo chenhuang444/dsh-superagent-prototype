@@ -15,8 +15,10 @@ import { SettingsSchema } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { gitlabKind } from '../src/sources/gitlab.ts'
 import { githubKind } from '../src/sources/github.ts'
-import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testMixedDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { gitlabEnvironment } from '../src/forge/gitlab-environment.ts'
+import '../src/forge/gitlab.ts'
+import '../src/forge/gerrit.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 // Git and shell subprocesses can exceed the 5s default timeout when the test suite runs in parallel.
@@ -37,7 +39,7 @@ describe('worker shims', () => {
     await writeEnvironment(testDeployment({ stateDir: dir, github: { ...testDeployment().github!, cli: wrapper }, feishu: undefined }), [])
     const bin = workerBin(dir)
     const path = [bin, join(dir, 'venv'), join(dir, 'real'), '/usr/bin', '/bin'].join(':')
-    const { stdout } = await exec('gh', ['api', 'user'], { env: { PATH: path }, timeout: 10_000 })
+    const { stdout } = await exec('gh', ['api', 'user'], { env: { PATH: path }, timeout: 60_000 })
     expect(JSON.parse(stdout)).toEqual({ login: 'agent-bot', config: `${dir}/agent-config`, path: [join(dir, 'venv'), join(dir, 'real'), '/usr/bin', '/bin'].join(':') })
   })
   it('make `lark-cli` fail without a Feishu bot and each blocked command fail with the agent\'s login', async () => {
@@ -162,7 +164,7 @@ describe('GitLab worker environment', () => {
     const bin = workerBin(dir)
     expect(readdirSync(bin).sort()).toEqual(['gh', 'glab', 'lark-cli', 'personal-glab'])
     const path = [bin, join(dir, 'real'), '/usr/bin', '/bin'].join(':')
-    const { stdout } = await exec('glab', ['api', 'user'], { env: { PATH: path }, timeout: 10_000 })
+    const { stdout } = await exec('glab', ['api', 'user'], { env: { PATH: path }, timeout: 60_000 })
     expect(JSON.parse(stdout)).toEqual({ host: 'gitlab.example.com:8443', config: `${dir}/agent-config`, args: 'api user' })
     await expect(exec(join(bin, 'gh'), ['api', 'user'])).rejects.toMatchObject({ code: 1,
       stderr: 'gh is unavailable: this installation\'s code host is GitLab; use glab, which acts as agent-bot.\n' })
@@ -279,7 +281,7 @@ it('fails instead of asking the operator\'s askpass helpers when the agent\'s cr
   const env = workerEnv({ PATH: process.env.PATH, HOME: dir, GIT_ASKPASS: askpass, SSH_ASKPASS: askpass, ...agentVariables(dir) })
   await exec('git', ['init', '-q', 'repo'], { cwd: dir, env })
   await exec('git', ['-C', 'repo', 'config', 'core.askPass', askpass], { cwd: dir, env })
-  const fill = exec('git', ['-C', 'repo', 'credential', 'fill'], { cwd: dir, env, timeout: 10_000 })
+  const fill = exec('git', ['-C', 'repo', 'credential', 'fill'], { cwd: dir, env, timeout: 60_000 })
   fill.child.stdin?.end('protocol=https\nhost=github.com\n\n')
   await expect(fill).rejects.toMatchObject({ stderr: expect.stringContaining('terminal prompts disabled') })
   expect(() => readFileSync(log, 'utf8')).toThrow()
@@ -450,4 +452,17 @@ describe('execution environment variables', () => {
     const githubSources = new SourceRegistry(() => githubSettings); githubSources.register(githubKind)
     expect(declaredVariables(githubSources, githubSettings)[0]!.variables.map(variable => variable.key)).toEqual(EXECUTOR_VARIABLES.map(variable => variable.key))
   })
+})
+
+it('composes a mixed GitLab + Gerrit worker environment without any Gerrit credential', async () => {
+  const deployment = testMixedDeployment({ stateDir: dir, feishu: undefined, gitlab: testGitlab({ cli: '/bin/false' }) })
+  await writeEnvironment(deployment, [])
+  const bins = readdirSync(workerBin(dir)).sort()
+  expect(bins).toContain('glab')
+  expect(bins).not.toContain('gerrit')
+  // GitLab's gh fail-shim wins the dedupe; no Gerrit CLI exists to call.
+  expect(readFileSync(join(workerBin(dir), 'gh'), 'utf8')).toContain('use glab')
+  const config = readFileSync(workerGitConfig(dir), 'utf8')
+  expect(config).toContain('gitlab.example.com')
+  expect(config).not.toContain('gerrit.example.com')
 })

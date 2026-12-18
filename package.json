@@ -4,7 +4,7 @@
   "license": "MIT",
   "version": "0.2.2-rc.3",
   "private": true,
-  "description": "A proactive agent for a GitHub repository or a GitLab project with optional companion repositories, as a DSH (DeepSeek Harness) bundle: it listens to GitHub or GitLab and optionally Feishu, evaluates requests under a Policy, turns authorized ones into Tickets or multi-repository requirement groups, and executes each Ticket in its own DSH Session.",
+  "description": "A proactive agent for GitHub, GitLab or Gerrit repositories with optional companion repositories, as a DSH (DeepSeek Harness) bundle: it listens to those hosts and optionally Feishu or Feishu Project, evaluates requests under a Policy, turns authorized ones into Tickets or multi-repository requirement groups, and executes each Ticket in its own DSH Session.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -17,6 +17,7 @@
     "./github-watch": "./lib/github-watch.js",
     "./feishu-watch": "./lib/feishu-watch.js",
     "./gitlab-watch": "./lib/gitlab-watch.js",
+    "./gerrit-watch": "./lib/gerrit-watch.js",
     "./meego-watch": "./lib/meego-watch.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"

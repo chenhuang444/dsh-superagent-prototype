@@ -7,6 +7,8 @@ import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/github.ts'
 import type { CleanupRecord } from './app/workspaces.ts'
+/** One host-mediated Gerrit upload: the ticket, repository, project, change, Change-Id and where it lives. */
+export interface GerritUploadRecord { ticketId: string; repoId: string; project: string; change: number; changeId: string; patchset?: number; at: string; url: string }
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
 export type Key<V> = string & { readonly __value?: V }
@@ -68,6 +70,13 @@ export const KV = {
    * Feishu Source: known chats (`true` for direct messages); per-chat history cursor and active topics mapped from topic ID
    * to last-seen timestamp; and per-polled-thread seen message IDs and initialization flag.
    */
+  /**
+   * Gerrit Source: per-repository `after:` cursor; host-mediated upload records binding a ticket and repository to its
+   * change, Change-Id and patch-set; and tags already seen on a change (unused when Trigger IDs suffice).
+   */
+  gerrit: { cursor: family<string, [repo: string]>('gerrit-cursor:'),
+    upload: family<GerritUploadRecord, [ticket: string, repo: string]>('gerrit-upload:'),
+    written: family<true, [change: number, message: string]>('gerrit-written:') },
   /**
    * Meego Source: work items it has seen in scope; scope targets (a view's link, `todo`) whose items it took as the baseline;
    * per-work-item comment cursor (epoch milliseconds); the spaces it resolved (simple name and name); the markers of comments
