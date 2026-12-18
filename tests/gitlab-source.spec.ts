@@ -6,7 +6,7 @@ import { apply as applyGithub } from '../src/sources/github.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testMixedDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { markerOf } from '../src/sources/gitlab-identity.ts'
 import { agentMr, agentWebMr, diffNote, discussion, execution, gitlabHost, glab, issue, mr, note, refused, ticket, WEB_REPO, webIssue, webMr, type GitlabHost } from './fixtures/gitlab.ts'
 
@@ -479,4 +479,25 @@ it('does not poll followed MRs or pipelines recorded on a context ticket', async
   expect(api.bare()).toEqual(['issues', 'merge_requests', 'issues', 'merge_requests'])
   expect(h.store.get(KV.gitlab.cursor('web:mr:9'))).toBeUndefined()
   h.store.close()
+})
+
+describe('a mixed deployment with an added Gerrit connection', () => {
+  it('polls only the GitLab connection\'s repositories, never the added Gerrit ones', async () => {
+    const h = gitlabHost({}, { deployment: testMixedDeployment() })
+    // Cursors exist as after an earlier round; the Gerrit repositories' cursors are there too, as an earlier round that
+    // wrongly seeded them would leave them.
+    for (const stream of ['issues', 'merge_requests'] as const) {
+      for (const repoId of ['main', 'web', 'gerrit', 'proto']) {
+        if (repoId === 'main') h.store.set(KV.gitlab.stream(stream), { since: SINCE })
+        else h.store.set(KV.gitlab.repoStream(repoId, stream), { since: SINCE })
+      }
+    }
+    const api = glab(h.commands, {})
+    await pollRound(h.ctx)
+    // Only main and web are read; the Gerrit repositories belong to the Gerrit Source.
+    expect(api.bare()).toEqual(['issues', 'merge_requests', 'issues', 'merge_requests'])
+    expect(api.calls.map(call => call.project)).toEqual([42, 42, 43, 43])
+    expect(h.board.all.gitlab).toMatchObject({ state: 'ready', detail: expect.stringContaining('in 2 repositories') })
+    h.store.close()
+  })
 })

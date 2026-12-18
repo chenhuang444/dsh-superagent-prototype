@@ -245,11 +245,12 @@ async function watch(ctx: SourceContext, signal: AbortSignal): Promise<void> {
     await pause((ctx.config<GitlabConfig>(SOURCE)?.pollSeconds ?? 60) * 1000, signal)
   }
 }
-/** Every repository of the deployment, the primary `main` first and then the companions in configured order. */
+/** This connection's repositories: the primary `main` first and then its companions in configured order, never an added Gerrit connection's. */
 const reposOf = (deployment: Deployment): RepoAccount[] => {
-  const repos = deployment.repos?.length ? deployment.repos : [primaryRepo(deployment)]
-  const main = repos.find(repo => repo.id === 'main') ?? primaryRepo(deployment)
-  return [main, ...repos.filter(repo => repo.id !== 'main')]
+  const all = deployment.repos?.length ? deployment.repos : [primaryRepo(deployment)]
+  const repos = all.filter(repo => repo.forge === 'gitlab')
+  const main = repos.find(repo => repo.id === 'main') ?? repos[0]
+  return main ? [main, ...repos.filter(repo => repo.id !== main.id)] : []
 }
 interface Round {
   started: string; signal?: AbortSignal | undefined
