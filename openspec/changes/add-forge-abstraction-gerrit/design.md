@@ -1,6 +1,18 @@
 ## Context
 
 > **后续变更注记（2026-12-17，历史文字保留）：** 本 change 关于“一个部署只有一个 forge、不预留多 forge 数据结构”的边界，就**多仓库/多连接**工作而言已被 `openspec/changes/add-multi-repo-ticket-groups` 取代/扩展：新 change 落地了 `Deployment.repos` 与 `RepoAccount { forge, source, ... }`、按仓库实例化的 `ForgeReview`/`Forge.readPath`、组名 `Group.name` 作为未来 Gerrit topic、按仓库的 prepare/cleanup、以及组生命周期与合入唤醒。多 forge 同时启用与 Gerrit 实现本身仍不在本 change 范围，见 Non-Goals、D1 与 `add-multi-repo-ticket-groups` 的 D10。
+>
+> **后续变更注记（2026-12-17，Gerrit 与多 forge 拆分）：** 剩余的 Gerrit 与多 forge 工作现已拆分为两个新 change：`openspec/changes/add-forge-connections`（主 forge + 可选 Gerrit 连接、`Deployment.forges/connections/gerrit`、`RepoAccount.connection`、组合解析/setup/环境组合、按 Ticket 选择 forge、多 forge 提示词与资源）与 `openspec/changes/add-gerrit-forge`（Gerrit 账号/凭据/身份、显式点名 Source、change 绑定、宿主镜像/准备与代写上传、`gerrit_*` 工具、`[superagent]` 前缀/页脚与 tag、Gerrit 提示词/skill/面板/文档）。本 change 中与这两个新 change 冲突的设计已被取代，**不再作为实现依据**：
+> - 单 forge/单选 `forge` 的部署模型 → 由 `add-forge-connections` 的连接模型取代；
+> - worker 的 `gerrit` 命令、netrc credential helper、`gerrit push` 与官方 `commit-msg` 脚本补 Change-Id → 由宿主持有凭据、维护镜像并执行 `gerrit_upload`（`commit-tree` + `update-ref` 补 Change-Id，不跑 hook、不收录脚本、无 worker CLI/凭据）取代；
+> - “所有 change message（含投票）与评论都成为 Trigger / 收新 change 与评论开关 / attention/CC 接收规则” → 由“只有明确点名的人类变更消息与行内评论才唤醒；纯投票、标签变化、普通评论、系统消息不唤醒；无新 change 触发”取代；
+> - 按 topic（工单短名）自动认领自己的 change、以及“来源 change 也按 topic 归属” → 由“只认来源 change 或宿主 `KV.gerrit.upload` 记录的 change；不按 topic 自动认领；来源 change 只评论”取代；
+> - `.gitreview`/跟踪分支/remote 决定推送目标、`_CHANGE_REF` 与 worker 侧 prepare 拉 patchset → 由“目标分支固定为仓库默认分支；环境变量 `_CHANGE`/`_CHANGE_URL`/`_TOPIC`/`_MIRROR`；宿主镜像/工作区准备”取代；
+> - `accounts/self` 与 `projects/<p>/access` 的上传权限检查 → 由 `/a/accounts/self/detail` 为主、username/emails/groups/账号查询回退与“ACL 外部管理、setup 不能完全验证”的说明取代；
+> - 只要求 `@用户名`/`@邮箱`/账号提及与默认服务账号 → 由 dedicated（默认，服务账号 + 专用组）与 personal（opt-in，宿主代写 guardrail；`agent:` 行首触发词；`[superagent]` 前缀/页脚；`ReviewInput.tag`）取代；
+> - 旧 `reviewOf`/单项目 change 编号与结束通知 → 由 `add-forge-connections` 的按仓库 forge `reviewOf`（`change_number`）与 `add-gerrit-forge` 的 `changeEndNotices`/跨 forge 顺序规则取代。
+>
+> 本文件与 `tasks.md` 的其余历史文字保留作记录，不删除；未勾选的 Gerrit 任务以 `add-gerrit-forge/tasks.md` 为准。
 
 动机见 proposal.md 的 Why 一节，行为要求见 `specs/`。这里只记录影响做法的现状。
 

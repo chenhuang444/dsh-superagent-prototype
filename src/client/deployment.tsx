@@ -2,7 +2,7 @@
  * Deployment settings view shared between the panel Settings tab and the DSH Plugin Manager config page.
  * Edits host-level plugin configuration limits through DSH `ConfigForm` when writable.
  */
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ConfigPageForm } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { LIMITS } from '../limits.ts'
@@ -16,6 +16,9 @@ import { CheckSetupButton, Hint, KeyValues, Section, SetupMessage } from './widg
 
 export type DeploymentForm = ConfigPageForm | undefined
 type Op = Parameters<ConfigPageForm['mutate']>[0][number]
+type Accounts = NonNullable<SetupView['accounts']>
+type Forge = SetupView['machine']['forge']
+type Connection = NonNullable<Accounts['connections']>[number]
 
 const MACHINE_LIMITS = ['promptMaxChars', 'admissionContextMaxPages', 'admissionContextTimeoutMs'] as const
 type Limits = Record<typeof MACHINE_LIMITS[number], string>
@@ -45,6 +48,8 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
       return { revision: revision + 1, restarting: false }
     } })
   const accounts = setup.accounts
+  const connections = accounts?.connections ?? []
+  const primaryForge = accounts?.forge.kind ?? setup.machine.forge
   // A form that does not accept writes is read-only; `unavailable` indicates `dsh-superagent` is still starting.
   const readOnlyHint = !form ? t('deploymentNoForms')
     : snapshot?.status === 'loading' ? t('loading') : snapshot?.status === 'unavailable' ? t('deploymentUnavailable')
@@ -55,6 +60,22 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
   </Field>
   const feishu = accounts?.feishu ? accounts.feishu.name || accounts.feishu.botId
     : setup.feishuProblem ? setupText(t, setup.feishuProblem) : t('deploymentFeishuNone')
+  const forgeName = (forge: Forge) => t(`source.${forge}`)
+  // Every active connection shows its forge, account, repository and identity; the legacy rows remain for hosts that report no connections.
+  const connectionRows = (connection: Connection): [string, ReactNode][] => {
+    const forge = forgeName(connection.forge)
+    const identity = 'identity' in connection ? connection.identity : undefined
+    return [
+      [t('deploymentForge'), connection.forge === primaryForge ? t('deploymentPrimaryConnection', { forge }) : forge],
+      [t('deploymentRepository'), connection.repository || '—'],
+      [t('deploymentAccount'), `@${connection.login}`],
+      ...identity ? [[t('deploymentIdentity'), t(`identity.${identity}`)] as [string, ReactNode]] : [],
+    ]
+  }
+  const accountRows: [string, ReactNode][] = connections.length
+    ? [...connections.flatMap(connectionRows), [t('deploymentFeishu'), feishu]]
+    : [[t('deploymentForge'), forgeName(primaryForge)], [t('deploymentRepository'), accounts?.repository ?? '—'],
+      [t('deploymentAgent'), accounts ? `@${accounts.agent}` : '—'], [t('deploymentFeishu'), feishu]]
   return <form className="dt-form" onSubmit={event => { void draft.submit(event) }}>
     <Fields disabled={draft.busy}>
       <Hint>{t('deploymentIntro')}</Hint>
@@ -62,8 +83,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
         <p className="dt-error" role="status"><SetupMessage problem={setup.problem} lead /></p><CheckSetupButton />
       </div>}
       {showAccounts && <Section title={t('deploymentDerived')} hint={t('deploymentDerivedHint')}>
-        <KeyValues rows={[[t('deploymentForge'), t(`source.${accounts?.forge.kind ?? setup.machine.forge}`)], [t('deploymentRepository'), accounts?.repository ?? '—'],
-          [t('deploymentAgent'), accounts ? `@${accounts.agent}` : '—'], [t('deploymentFeishu'), feishu]]} />
+        <KeyValues rows={accountRows} />
         <Hint>{t('deploymentAccountsWhere')}</Hint>
       </Section>}
       <Section title={t('deploymentMachine')}>

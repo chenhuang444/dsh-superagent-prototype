@@ -8,6 +8,7 @@ import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
 import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
+import type { ForgeKind } from '../forge/types.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
@@ -27,7 +28,7 @@ export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
   readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys' | 'groups'>
-  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
+  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills' | 'forgeOf'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
@@ -51,6 +52,10 @@ export interface SessionsHost {
 interface SessionBinding {
   disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true
   allow?: { names: string; dispose: () => void; apply: () => void }
+  /** The repository forge a worker Session composes its prompt and skills from; absent on the main Session and subagents. */
+  forge?: ForgeKind
+  /** The main Session registers every active forge's skill, not only the primary's. */
+  allSkills?: true
 }
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
@@ -105,19 +110,26 @@ function noWait({ name, arguments: input }: { name: string; arguments: unknown }
 
 /**
  * The dynamic `runtime/group` section appended to a requirement-group worker's system prompt: its group, its own repository
- * and role, its peers with their directories and card states, and the rules of group work. Empty for any ticket outside a
- * group (and so for every GitHub deployment), leaving the prompt of a single-repository ticket unchanged.
+ * and role, its peers with their directories and card states, and the rules of group work. The role lines follow `forge`:
+ * a Gerrit change ticket uploads through `gerrit_upload` and never pushes, as its own prompt says, while GitLab and GitHub
+ * keep pushing a branch and opening or binding a review. Empty for any ticket outside a group, leaving the prompt of a
+ * single-repository ticket unchanged.
  */
-export function groupSection(store: Pick<Store, 'groups' | 'tickets'>, ticket: Ticket): string {
+export function groupSection(store: Pick<Store, 'groups' | 'tickets'>, ticket: Ticket, forge: ForgeKind = 'github'): string {
   const group = ticket.groupId ? store.groups.get(ticket.groupId) : undefined
   if (!group) return ''
   const mine = group.repos.find(entry => entry.ticketId === ticket.id)
   const role = mine?.role ?? 'change'
+  const gerrit = forge === 'gerrit'
   const roleLine = ticket.mandate.answer
-    ? 'Answer role: research and answer read-only; never push or open a review.'
+    ? `Answer role: research and answer read-only; never ${gerrit ? 'push or upload a change' : 'push or open a review'}.`
     : role === 'context'
-      ? 'Context role: read this repository for reference and communicate findings; you may reply on its threads, but never push, open or update a review.'
-      : 'Change role: edit this repository, push your branch, open or bind its review, and report it.'
+      ? gerrit
+        ? 'Context role: read this repository for reference and communicate findings; you may reply on its changes with the gerrit_* tools, but never push or upload a change.'
+        : 'Context role: read this repository for reference and communicate findings; you may reply on its threads, but never push, open or update a review.'
+      : gerrit
+        ? 'Change role: edit this repository, upload its change with gerrit_upload (never git push), bind it when reporting, and report it.'
+        : 'Change role: edit this repository, push your branch, open or bind its review, and report it.'
   const peers = group.repos.filter(entry => entry.ticketId !== ticket.id).flatMap(entry => {
     const peer = store.tickets.get(entry.ticketId)
     return peer ? [`- ${peer.id}: repository ${entry.repoId}, role ${entry.role}, state ${ticketCard(peer).state}, title ${JSON.stringify(peer.title)}, directory ${peer.execution?.directory ?? 'unknown'}`] : []
@@ -348,7 +360,10 @@ export class Sessions {
     const master = agent.id === this.masterId
     const ticket = master ? undefined : this.ticketOf(agent)
     if (!master && !ticket) { this.limitSubagent(agent); return }
-    const binding: SessionBinding = { disposers: [] }
+    // A worker Session follows its repository's forge; the main Session follows the primary forge and registers every
+    // active forge's skill.
+    const ticketForge = ticket ? host.prompts.forgeOf(ticket) : undefined
+    const binding: SessionBinding = { disposers: [], ...(master ? { allSkills: true as const } : {}), ...(ticketForge ? { forge: ticketForge } : {}) }
     this.bindings.set(agent, binding)
     this.retryHealth.restore(agent.id, agent.session.snapshotEvents())
     if (agent.status === 'idle') this.retryHealth.clear(agent.id)
@@ -357,9 +372,10 @@ export class Sessions {
     binding.disposers.push(agent.ctx.systemPrompt.section({ name: 'dsh-superagent-policy', order: 9999, interpolate: false, text: context => {
       const version = this.promptFor(agent, context.signal !== undefined)
       const current = ticket && host.store.tickets.get(ticket.id)
-      const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
+      const forge = master ? undefined : ticketForge ?? (current ? host.prompts.forgeOf(current) : undefined)
+      const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined, forge)
       return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
-        + (current ? workerTierLines(host.store.settings(), current) : '') + (current ? groupSection(host.store, current) : '')
+        + (current ? workerTierLines(host.store.settings(), current) : '') + (current ? groupSection(host.store, current, forge) : '')
     }, ...(master ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
@@ -475,8 +491,9 @@ export class Sessions {
     if (!scope || previous?.revision === version.revision) return
     previous?.dispose()
     const disposers: (() => void)[] = []
-    for (const [name, content] of this.host.prompts.skills(version.config)) {
-      const bundled = name === 'feishu' || name === 'github' || name === 'gitlab' ? bundledSkills[name] : undefined
+    // A worker registers its repository's forge skill; the main Session registers every active forge's skill.
+    for (const [name, content] of this.host.prompts.skills(version.config, binding.forge, binding.allSkills)) {
+      const bundled = name in bundledSkills ? bundledSkills[name as keyof typeof bundledSkills] : undefined
       const body = version.config.skills[name] ?? ''
       const description = bundled?.description ?? (body.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')
       disposers.push(scope.skills.register({ name: `${SKILL_PREFIX}${name}`, description, content, source: 'runtime',

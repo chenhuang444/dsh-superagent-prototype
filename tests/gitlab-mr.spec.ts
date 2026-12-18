@@ -180,7 +180,7 @@ it('guards a personal companion MR in its own repository', async () => {
   expect(api.calls.map(call => call.project)).toEqual([43, 43])
   expect(api.calls.some(call => call.path === 'merge_requests/30/cancel_merge_when_pipeline_succeeds')).toBe(true)
   const put = api.calls.find(call => call.path === 'merge_requests/30' && call.flags.includes('PUT'))!
-  expect(put.flags.find(flag => flag.startsWith('description='))).toContain(markerOf('mr-30'))
+  expect(put.flags.find(flag => flag.startsWith('description='))).toBe(`description=**[superagent]**\n\npushed with -o\n\n<sub>— Posted by DSH superagent on behalf of alice. 👉 To address the agent, start a comment with \`agent:\`; mentioning @${'\u200b'}alice reaches the person.</sub>\n\n${markerOf('mr-30')}`)
   // The guard's re-signed description also uses the companion's project.
   expect(api.calls.every(call => call.project === 43)).toBe(true)
   h.store.close()

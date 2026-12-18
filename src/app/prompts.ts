@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { UserError, key, type Ticket } from '../core/index.ts'
 import { policyVersion, type Settings, type SettingsOrigin } from '../policy.ts'
 import { forgeTexts, textsForge } from './context.ts'
-import type { ForgeKind } from '../forge/types.ts'
+import { FORGE_KINDS, type ForgeKind } from '../forge/types.ts'
+import { REVIEW_KEYS } from '../forge/review.ts'
 import { environmentLines, type Variable } from './execution-environment.ts'
 import { promptsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -20,15 +21,17 @@ export const SKILL_NAME = /^[a-z][a-z0-9-]*$/
 /** Prefix prepended to skill names when registering them in DSH Sessions. */
 export const SKILL_PREFIX = 'dsh-superagent-'
 /** Every built-in skill's name, under any forge; a team skill may take none of them. */
-const BUILT_IN_SKILLS: readonly string[] = ['feishu', 'github', 'gitlab']
+const BUILT_IN_SKILLS: readonly string[] = ['feishu', 'github', 'gitlab', 'gerrit']
 const SkillNameSchema = z.string().regex(SKILL_NAME).refine(name => !BUILT_IN_SKILLS.includes(name), 'This name belongs to a built-in skill')
 /** The built-in parts a team may override, by key: both roles' parts, the Source skills, and the generated parts' templates. */
 const PART_KEYS = ['runtime/shared', 'runtime/orchestrator', 'runtime/worker', 'runtime/subscriptions', 'runtime/replies',
   'runtime/dispatch', 'runtime/work', 'runtime/admission', 'runtime/handoff/orchestrator', 'runtime/handoff/worker', 'runtime/environment',
-  'runtime/policy', 'runtime/policy/none', 'skill/feishu', 'skill/github', 'skill/gitlab'] as const
+  'runtime/policy', 'runtime/policy/none', 'skill/feishu', 'skill/github', 'skill/gitlab', 'skill/gerrit'] as const
 export type PartKey = typeof PART_KEYS[number]
 /** The skill parts of the forges a deployment does not use, which its built-in parts leave out. */
-const otherForgeSkills = (forge: ForgeKind): PartKey[] => (['github', 'gitlab'] as const).filter(kind => kind !== forge).map(kind => `skill/${kind}` as const)
+const otherForgeSkills = (forge: ForgeKind): PartKey[] => FORGE_KINDS.filter(kind => kind !== forge).map(kind => `skill/${kind}` as const)
+/** The code hosts' display names in generated notes. */
+const FORGE_NAMES: Readonly<Record<ForgeKind, string>> = { github: 'GitHub', gitlab: 'GitLab', gerrit: 'Gerrit' }
 /** A team's text for a built-in part, and `base`, the key of the built-in text it was edited from. */
 const OverrideSchema = z.object({ text: z.string(),
   base: z.string().optional().describe('Key of the built-in text it was edited from; copy as read, or omit.') }).strict()
@@ -43,7 +46,7 @@ export type PromptConfig = z.infer<typeof PromptConfigSchema>
 export interface PromptVersion { revision: number; previousRevision: number | null; savedAt: string; source: string; config: PromptConfig;
   /** Original unmigrated config preserved when differences cannot be compared across schema versions. */
   legacy?: { config: unknown } }
-export const defaultPrompts = (): PromptConfig => ({ ...forgeTexts(textsForge()).teamDefaults, skills: {} })
+export const defaultPrompts = (forge: ForgeKind = textsForge()): PromptConfig => ({ ...forgeTexts(forge).teamDefaults, skills: {} })
 
 const ENVIRONMENT_HEADING = 'Execution environment (from this installation\'s settings; it takes precedence over any repository or account named elsewhere in these instructions; an empty value means that part is not configured here). The prepare command of a ticket directory reads the same variables:'
 const POLICY_HEAD = '## Policy\nPolicy version {version}; accept mode {mode}. The accept mode and the rules decide proactive candidates only: an explicit request is routed as dispatch says, in any mode and whatever the rules.'
@@ -53,9 +56,9 @@ interface BuiltInPart { roles: readonly Role[]; text: string; placeholders?: rea
 const BOTH: readonly Role[] = ['orchestrator', 'worker'], MAIN: readonly Role[] = ['orchestrator'], WORKER: readonly Role[] = ['worker']
 const parts = new Map<ForgeKind, Readonly<Record<PartKey, BuiltInPart>>>()
 /**
- * The built-in parts of both roles' prompts, the deployment's two Source skills (Feishu's and its forge's), and the templates
- * of the generated parts, whose data the system fills in, by the key an override names them by. Built on first use per
- * forge, as the texts it reads are imported in a cycle.
+ * The built-in parts of both roles' prompts, the Source skills of Feishu and of `forge`, and the templates of the generated
+ * parts, whose data the system fills in, by the key an override names them by. Built on first use per forge, as the texts it
+ * reads are imported in a cycle.
  */
 export const builtInParts = (forge: ForgeKind = textsForge()): Readonly<Record<PartKey, BuiltInPart>> => {
   let built = parts.get(forge)
@@ -83,8 +86,7 @@ function partsOf(forge: ForgeKind): Partial<Record<PartKey, BuiltInPart>> {
   'runtime/policy/none': { roles: MAIN, text: `${POLICY_HEAD} No rule is enabled: a proactive candidate can only be ignored.`,
     placeholders: ['{version}', '{mode}'] },
   'skill/feishu': { roles: BOTH, text: `${sourceSkills.feishu}\n\n## CLI usage\n${cliNotes}` },
-  'skill/github': { roles: BOTH, text: `${sourceSkills.github}\n\n## CLI usage\n${cliNotes}` },
-  'skill/gitlab': { roles: BOTH, text: `${sourceSkills.gitlab}\n\n## CLI usage\n${cliNotes}` },
+  [`skill/${forge}`]: { roles: BOTH, text: `${sourceSkills[forge]}\n\n## CLI usage\n${cliNotes}` },
   }
 }
 /** The key of a built-in text, which an override's `base` records. */
@@ -92,15 +94,34 @@ export const builtInBase = (text: string): string => key('prompt-built-in', text
 /** The built-in part a key names, if any; a name an object's prototype has names none. */
 export const builtInPart = (part: string): BuiltInPart | undefined =>
   Object.hasOwn(builtInParts(), part) ? builtInParts()[part as PartKey] : undefined
-/** The text of a built-in part: the team's override, else the built-in one. */
-const builtIn = (config: PromptConfig, part: PartKey): string =>
-  (config.overrides && Object.hasOwn(config.overrides, part) ? config.overrides[part]!.text : undefined) ?? builtInParts()[part].text
+/**
+ * The text of `part` under `forge`: the team's override when it applies there, else the forge's built-in text. The panel
+ * edits overrides from the primary forge's built-in text; an override of a forge-specific part (whose built-in text differs
+ * between forges) therefore replaces another forge's text only when it was edited from that forge's own text, while overrides
+ * of forge-neutral parts, such as the shared prompt and the generated templates, apply to every forge.
+ */
+const builtIn = (config: PromptConfig, part: PartKey, forge: ForgeKind = textsForge()): string => {
+  const text = builtInParts(forge)[part].text
+  const override = config.overrides && Object.hasOwn(config.overrides, part) ? config.overrides[part] : undefined
+  if (!override) return text
+  return forge === textsForge() || override.base === builtInBase(text) ? override.text : text
+}
+/**
+ * The text of a team-editable section for `forge`: a section still holding a forge's default text follows `forge`'s default,
+ * so a deployment that adds or switches a code host gets that forge's wording for sections the team never edited, while a
+ * section the team edited stays as written.
+ */
+export function teamSection(config: PromptConfig, name: TeamSection, forge: ForgeKind = textsForge()): string {
+  const stored = config[name]
+  if (!stored) return ''
+  return FORGE_KINDS.some(kind => forgeTexts(kind).teamDefaults[name] === stored) ? forgeTexts(forge).teamDefaults[name] : stored
+}
 /** Fill a template's placeholders in one pass, so text filled in is not read for placeholders again. */
 const fill = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(values, name) ? values[name]! : match)
 /** The execution environment part: its template with the variables, or, while setup waits, that it waits. */
-export function environmentSection(config: PromptConfig, variables: Variable[] | undefined): string {
-  return variables ? fill(builtIn(config, 'runtime/environment'), { variables: environmentLines(variables) })
+export function environmentSection(config: PromptConfig, variables: Variable[] | undefined, forge: ForgeKind = textsForge()): string {
+  return variables ? fill(builtIn(config, 'runtime/environment', forge), { variables: environmentLines(variables) })
     : 'Execution environment: dsh-superagent is waiting for setup; the management panel names what is missing.'
 }
 /**
@@ -108,13 +129,13 @@ export function environmentSection(config: PromptConfig, variables: Variable[] |
  * rule, as the settings hold them, each on one line, so a line of an instruction reads as no rule or heading of its own; the
  * settings bound each instruction (`LIMITS.ruleInstruction`). `key` names the template it was filled from.
  */
-export function policySection(settings: Settings, config: PromptConfig = defaultPrompts()): { key: string; text: string } {
+export function policySection(settings: Settings, config: PromptConfig = defaultPrompts(), forge: ForgeKind = textsForge()): { key: string; text: string } {
   const line = (text: string) => text.replace(/\s*\n\s*/g, ' ')
   const rules = settings.policy.rules.filter(rule => rule.enabled)
     .map(({ id, name, instruction, kind, matchIsRequest }) => `- ${line(name)} (${id}${kind === 'answer' ? ', answer'
       : matchIsRequest ? ', match is the request' : ''}): ${line(instruction)}`)
   const part = rules.length ? 'runtime/policy' : 'runtime/policy/none'
-  const text = fill(builtIn(config, part), { version: policyVersion(settings), mode: settings.eval.mode, rules: rules.join('\n') })
+  const text = fill(builtIn(config, part, forge), { version: policyVersion(settings), mode: settings.eval.mode, rules: rules.join('\n') })
   return { key: part, text: text + tierLines(settings) }
 }
 /**
@@ -145,14 +166,21 @@ export function workerTierLines(settings: Settings, ticket: Pick<Ticket, 'execut
 /**
  * Assemble a role's system prompt sections in order from fixed templates, team sections, the generated execution environment
  * and, last, the main Session's generated Policy section, which nothing follows, and whose change leaves the rest unchanged.
+ * `forge` selects the built-in texts and team defaults of the repo the Session works in; `multiForge` is the generated
+ * code-hosts section a main Session gets when the deployment has more than one code host (never present on a single-forge
+ * prompt, so that prompt stays as it was).
  */
-export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }) {
+export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string },
+  forge: ForgeKind = textsForge(), multiForge?: string) {
   // A built-in part names the key its text is overridden by, which for the handoff names the role.
-  const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey) })
-  const team = (name: TeamSection) => ({ name, kind: 'team' as const, heading: `## ${TEAM_HEADINGS[name]}`,
-    text: config[name] ? `## ${TEAM_HEADINGS[name]}\n${config[name]}` : '' })
+  const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey, forge) })
+  const team = (name: TeamSection) => {
+    const text = teamSection(config, name, forge)
+    return { name, kind: 'team' as const, heading: `## ${TEAM_HEADINGS[name]}`, text: text ? `## ${TEAM_HEADINGS[name]}\n${text}` : '' }
+  }
   return [
     fixed('runtime/shared'), fixed(`runtime/${role}`),
+    ...multiForge ? [{ name: 'runtime/forges', kind: 'generated' as const, key: 'runtime/forges', text: multiForge }] : [],
     ...TEAM_SECTIONS.map(team),
     ...['subscriptions', 'replies', role === 'orchestrator' ? 'dispatch' : 'work'].map(name => fixed(`runtime/${name}`)),
     ...role === 'orchestrator' ? [fixed('runtime/admission')] : [],
@@ -161,11 +189,33 @@ export function promptParts(config: PromptConfig, role: Role, environment?: stri
     ...role === 'orchestrator' && policy ? [{ name: 'runtime/policy', kind: 'generated' as const, ...policy }] : [],
   ].filter(part => part.text)
 }
-export function composePrompt(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }): string {
-  return promptParts(config, role, environment, policy).map(part => part.text).join('\n\n')
+export function composePrompt(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string },
+  forge: ForgeKind = textsForge(), multiForge?: string): string {
+  return promptParts(config, role, environment, policy, forge, multiForge).map(part => part.text).join('\n\n')
 }
-export function composeSkill(config: PromptConfig, name: string): string {
-  return name === 'feishu' || name === textsForge() ? builtIn(config, `skill/${name}` as PartKey) : config.skills[name] ?? ''
+/**
+ * The built-in skill of `name` under `forge`: Feishu's or `forge`'s own; another forge's skill is no built-in part of this
+ * prompt, so its team skill of the same name, if any, is returned instead.
+ */
+export function composeSkill(config: PromptConfig, name: string, forge: ForgeKind = textsForge()): string {
+  return name === 'feishu' || name === forge ? builtIn(config, `skill/${name}` as PartKey, forge) : config.skills[name] ?? ''
+}
+/**
+ * The generated main-Session section of a deployment with more than one code host: which connections are active, that the
+ * fixed sections follow the primary forge, and that each ticket's worker, Source skill, tools and review key follow its
+ * repository's forge. Never part of a single-forge prompt.
+ */
+export function multiForgeNote(forges: readonly ForgeKind[]): string {
+  const list = [...new Set(forges)]
+  const primary = list[0] ?? 'github'
+  const names = list.map(kind => FORGE_NAMES[kind])
+  const skills = list.map(kind => `dsh-superagent-${kind}`).join(', ')
+  const keys = list.map(kind => `${FORGE_NAMES[kind]} ${REVIEW_KEYS[kind]}`).join(', ')
+  return `## code hosts\nThis deployment works with more than one code host: ${names.join(', ')}. The sections above follow the primary one, `
+    + `${FORGE_NAMES[primary]}; each repository in \`repositories\` names its own forge. A ticket's worker follows its repository's forge: its `
+    + `prompt, Source skill (${skills}) and tools are that forge's, and its card and review end notices name the review by its repository's `
+    + `forge key (${keys}). When a request touches repositories of different forges, route and read it by repository: each ticket uses its `
+    + `own repository's forge, tools and review key, not the primary forge's for another repository.`
 }
 
 /** An override whose built-in text changed since its `base`, with that text when kept, or whose part this version no longer has. */
@@ -175,27 +225,58 @@ export interface DefaultChange { part: string; base?: string; previous?: string;
  * Thrown by `Prompts.save` and translated into an HTTP 409 response by the management routes.
  */
 export class PromptConflict extends Error {}
+/** What `Prompts` needs to know about a deployment's code hosts; a single-forge deployment needs neither. */
+export interface PromptsOptions {
+  /** The deployment's active forges, primary first; defaults to the forge whose texts are active. */
+  forges?: () => readonly ForgeKind[]
+  /** The forge of a ticket's repository; defaults to the primary forge. */
+  forgeOf?: (ticket: Pick<Ticket, 'execution'>) => ForgeKind
+}
 /**
  * Stores numbered prompt configurations in `Store` via `Versions` and composes role system prompts and skills with the execution environment.
  * `Sessions` reads the composed prompts and skills for orchestrator and worker runs, while management routes and tools validate, preview, and save revisions through it.
  */
 export class Prompts {
   private readonly versions: Versions<PromptVersion>
+  private readonly forges: () => readonly ForgeKind[]
+  private readonly forgeOfTicket?: (ticket: Pick<Ticket, 'execution'>) => ForgeKind
   constructor(private readonly store: Store, private readonly maxChars: () => number, private readonly environment: () => Variable[] | undefined,
-    private readonly feishu: () => boolean) {
+    private readonly feishu: () => boolean, options: PromptsOptions = {}) {
     this.versions = new Versions(store, KV.prompts.revision, KV.prompts.version)
+    this.forges = options.forges ?? (() => [textsForge()])
+    this.forgeOfTicket = options.forgeOf
   }
-  /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
-  compose(config: PromptConfig, role: Role, variables = this.environment()): string {
-    return composePrompt(config, role, environmentSection(config, variables), role === 'orchestrator' ? policySection(this.store.settings(), config) : undefined)
+  /** The deployment's primary forge: the one whose fixed texts and panel parts the installation follows. */
+  primaryForge(): ForgeKind { return this.forges()[0] ?? textsForge() }
+  /** The deployment's active forges, primary first, without repeats. */
+  activeForges(): ForgeKind[] { return [...new Set(this.forges().length ? this.forges() : [textsForge()])] }
+  /** The forge of `ticket`'s repository: the primary when the deployment has one code host or names none for the ticket. */
+  forgeOf(ticket: Pick<Ticket, 'execution'>): ForgeKind { return this.forgeOfTicket?.(ticket) ?? this.primaryForge() }
+  /**
+   * A role's prompt for `forge` (the primary by default; a worker passes its repository's forge); the main Session's Policy
+   * section follows the settings as they are now, at each model request, and a deployment with more than one code host appends
+   * the generated code-hosts section to the main Session's prompt.
+   */
+  compose(config: PromptConfig, role: Role, variables = this.environment(), forge: ForgeKind = this.primaryForge()): string {
+    const forges = this.activeForges()
+    return composePrompt(config, role, environmentSection(config, variables, forge),
+      role === 'orchestrator' ? policySection(this.store.settings(), config, forge) : undefined, forge,
+      role === 'orchestrator' && forges.length > 1 ? multiForgeNote(forges) : undefined)
   }
-  /** Returns skills to register in every Session: built-in Source skills (`feishu` only when a Feishu bot is configured) followed by team skills. */
-  skills(config: PromptConfig): [string, string][] {
-    return [...this.feishu() ? ['feishu'] : [], textsForge(), ...Object.keys(config.skills)].map(name => [name, composeSkill(config, name)])
+  /**
+   * Returns skills to register in a Session: built-in Source skills (`feishu` only when a Feishu bot is configured), the
+   * forge's own skill, and the team skills. With `all`, every active forge's skill is registered, as the main Session gets in a
+   * deployment with more than one code host; a worker registers only its repository's forge.
+   */
+  skills(config: PromptConfig, forge: ForgeKind = this.primaryForge(), all = false): [string, string][] {
+    const forges = all ? this.activeForges() : [forge]
+    return [...this.feishu() ? [['feishu', composeSkill(config, 'feishu', forge)] as [string, string]] : [],
+      ...forges.map(kind => [kind, composeSkill(config, kind, kind)] as [string, string]),
+      ...Object.keys(config.skills).map(name => [name, composeSkill(config, name, forge)] as [string, string])]
   }
   current(): PromptVersion {
     const revision = this.versions.revision()
-    return revision ? this.version(revision) : { revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: defaultPrompts() }
+    return revision ? this.version(revision) : { revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: defaultPrompts(this.primaryForge()) }
   }
   /** Reads a revision by number; revision 0 resolves to built-in defaults before the first save persists it. */
   version(revision: number): PromptVersion {
@@ -241,9 +322,11 @@ export class Prompts {
   }
   preview(value: unknown) {
     const config = this.validate(value)
-    const environment = environmentSection(config, this.environment()), policy = policySection(this.store.settings(), config)
-    return { orchestrator: composePrompt(config, 'orchestrator', environment, policy), worker: composePrompt(config, 'worker', environment),
-      parts: { orchestrator: promptParts(config, 'orchestrator', environment, policy), worker: promptParts(config, 'worker', environment) },
+    const primary = this.primaryForge(), forges = this.activeForges()
+    const environment = environmentSection(config, this.environment(), primary), policy = policySection(this.store.settings(), config, primary)
+    const note = forges.length > 1 ? multiForgeNote(forges) : undefined
+    return { orchestrator: composePrompt(config, 'orchestrator', environment, policy, primary, note), worker: composePrompt(config, 'worker', environment, undefined, primary),
+      parts: { orchestrator: promptParts(config, 'orchestrator', environment, policy, primary, note), worker: promptParts(config, 'worker', environment, undefined, primary) },
       skills: Object.fromEntries(this.skills(config)), scope: 'Team sections, skills, and overrides of built-in parts, which follow their built-in text until overridden. Workers additionally inherit the host prompt and repository AGENTS.md. Prompt text changes what the agents are told, not what dsh-superagent allows: tool permissions, the gate and account wrappers stay.' }
   }
   save(value: unknown, baseRevision: number, source: SettingsOrigin): PromptVersion {

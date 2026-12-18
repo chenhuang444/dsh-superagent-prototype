@@ -1,7 +1,8 @@
 /**
  * The code host (forge) protocol: what a deployment's one code host provides to the parts of dsh-superagent that are not a
  * Source, such as setup, the worker environment, an Executor's report of its review, the end notice and repository reads.
- * A deployment selects exactly one forge (`Machine.forge`); generic code reaches it through `forgeOf` and never names a host.
+ * A deployment has a primary forge (`Machine.forge`) and may add a Gerrit connection; generic code reaches each repo's forge
+ * through `forgeOf` and never names a host.
  */
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { OutboundMessage, Ticket } from '../core/index.ts'
@@ -9,7 +10,7 @@ import type { Deployment, Machine, Probe, RepoAccount } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { SourceContext } from '../sources/host.ts'
 
-export const FORGE_KINDS = ['github', 'gitlab'] as const
+export const FORGE_KINDS = ['github', 'gitlab', 'gerrit'] as const
 export type ForgeKind = typeof FORGE_KINDS[number]
 
 /** The agent's account on the deployment's forge, as setup resolved it. */
@@ -19,15 +20,15 @@ export interface ForgeAccount {
   login: string
   /** The commit email the agent's commits use. */
   email: string
-  /** The repository (GitHub `owner/name`) or project (GitLab `group/name`) the deployment works on, in the forge's canonical form. */
+  /** The repository (GitHub `owner/name`) or project (GitLab/Gerrit `group/name`) the deployment works on, in the forge's canonical form. */
   repository: string
   /** The forge's web address, such as `https://github.com` or a GitLab server's URL. */
   web: string
 }
-/** What setup resolves for a forge: its account, the repository catalog, and the forge-specific details (`github` or `gitlab`). */
-export type ForgeDeployment = Pick<Deployment, 'account' | 'repository' | 'repos' | 'github' | 'gitlab'>
+/** What setup resolves for a forge: its account, the repository catalog, and the forge-specific details. */
+export type ForgeDeployment = Pick<Deployment, 'account' | 'repository' | 'repos' | 'github' | 'gitlab' | 'gerrit'>
 /** The parts of a deployment a forge's worker environment reads. */
-export type ForgeEnvironmentInput = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab'>
+export type ForgeEnvironmentInput = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'gerrit'>
 /** One worker command shim: its name under the shim directory, and the shell body the shim runs. */
 export interface Shim { name: string; body: string }
 
@@ -75,8 +76,8 @@ export interface Forge {
   source: ForgeKind
   /** The fields of its Source's configuration that setup reads; a change to one of them restarts dsh-superagent. */
   setupFields: readonly string[]
-  /** Resolves the agent's account and the repository from the Source's configuration. @throws SetupError */
-  resolve(machine: Machine, config: unknown, probe: Probe, path: string): Promise<Deployment>
+  /** Resolves the agent's account and the repository from the Source's configuration; `primary` is false for an added Gerrit connection. @throws SetupError */
+  resolve(machine: Machine, config: unknown, probe: Probe, path: string, primary?: boolean): Promise<Deployment>
   environment: ForgeEnvironment
   review: ForgeReview<never>
   /** Reads a non-hidden file, or a directory listing, from `repo`'s default branch. */

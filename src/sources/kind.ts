@@ -45,7 +45,7 @@ export interface EnvironmentInput<C> {
   /** The repository of the ticket whose environment is computed; absent for a deployment-wide environment (the primary). */
   repo?: RepoAccount
   /** The ticket whose environment is computed: its repository and role, and its group when it belongs to one. */
-  ticket?: { repoId?: string; role?: RepoRole; groupId?: string }
+  ticket?: { repoId?: string; role?: RepoRole; groupId?: string; name?: string; groupName?: string }
 }
 export interface AdmissionRowView { id: string; label: Localized | string; note: Localized; cells: { listedUnaddressed: boolean; unlistedAddressed: boolean; unlistedUnaddressed: boolean } }
 /** Policy extension for a source kind, defining allowed senders, admission table rows, and optional external roster sync. */
@@ -65,8 +65,8 @@ export interface SourcePolicyPart<P extends Record<string, unknown>> {
 }
 /** UI link for a channel address; `triggerId` names the Trigger whose own deep link is preferred when available. */
 export interface ChannelLink { url: string; label: Localized; triggerId?: string }
-/** What a channel link may use: the repository or project, the Feishu bot and, under the GitLab forge, the server's address. */
-export type ChannelLinks = Partial<Pick<Deployment, 'repository' | 'feishu'>> & { gitlab?: { url: string } }
+/** What a channel link may use: the repository or project, the Feishu bot and the forge servers' addresses. */
+export type ChannelLinks = Partial<Pick<Deployment, 'repository' | 'feishu'>> & { gitlab?: { url: string }; gerrit?: { url: string } }
 /** Outbound messaging adapter for a source kind's threads. */
 export interface SourceChannel<C> {
   /** Whether a reply may still go to `address`; without it, every address may receive replies. */

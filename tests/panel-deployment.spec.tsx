@@ -8,6 +8,23 @@ import { zh } from '../src/client/locales.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at, translator } from './fixtures/panel.tsx'
 import { server, problemOf, fakeForm } from './fixtures/panel-server.ts'
 
+/** Render the Plugin Manager config entry from scratch on each call, as its page navigation does. */
+function pluginPage() {
+  let container = document.createElement('div')
+  let root = createRoot(container)
+  onTestFinished(() => { act(() => { root.unmount() }); container.remove() })
+  const render = async (view: 'page' | 'summary') => {
+    act(() => { root.unmount() }); container.remove()
+    container = document.createElement('div'); document.body.append(container)
+    root = createRoot(container)
+    const form = server.form
+    await act(async () => { root.render(<PluginConfig t={translator(zh)} view={view} form={form && { state: form.getSnapshot(),
+      mutate: form.mutate }} />) })
+    await settle()
+  }
+  return { render, content: () => container.textContent }
+}
+const derivedRows = () => all('.dt-kv > div').map(row => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent])
 usePanel()
 it('saves this machine\'s settings in the Deployment settings through DSH\'s configuration form, without a restart', async () => {
   const { form: editable, mutations } = fakeForm()
@@ -65,31 +82,79 @@ it('merges a Deployment draft into the values another page saved meanwhile, and 
 })
 
 it('renders the Deployment page with the derived accounts in the Plugin Manager, and no summary', async () => {
-  let container = document.createElement('div')
-  let root = createRoot(container)
-  onTestFinished(() => { act(() => { root.unmount() }); container.remove() })
-  // Remount from scratch on each render to match Plugin Manager page navigation.
-  const render = async (view: 'page' | 'summary') => {
-    act(() => { root.unmount() }); container.remove()
-    container = document.createElement('div'); document.body.append(container)
-    root = createRoot(container)
-    const form = server.form
-    await act(async () => { root.render(<PluginConfig t={translator(zh)} view={view} form={form && { state: form.getSnapshot(),
-      mutate: form.mutate }} />) })
-    await settle()
-  }
-  await render('summary')
-  expect(container.textContent).toBe('')
+  const page = pluginPage()
+  await page.render('summary')
+  expect(page.content()).toBe('')
   server.form = fakeForm().form
-  await render('page')
+  await page.render('page')
   for (const fact of ['acme/widgets', '@agent-bot', 'Widgets Bot', '账号在 dsh-superagent 面板的来源设置里修改。', `${zh.deploymentForge}GitHub`]) expect(text()).toContain(fact)
+  // The active connection marks the primary forge, shows the account, and omits an identity GitHub does not have.
+  expect(derivedRows()).toEqual([
+    [zh.deploymentForge, zh.deploymentPrimaryConnection.replace('{forge}', 'GitHub')],
+    [zh.deploymentRepository, 'acme/widgets'],
+    [zh.deploymentAccount, '@agent-bot'],
+    [zh.deploymentFeishu, 'Widgets Bot'],
+  ])
   server.setup = { ...server.setup, problem: problemOf('repositoryUnset'), accounts: null }
-  await render('page')
+  await page.render('page')
   expect(text()).toContain('部署检查未通过：GitHub 来源没有设置监听的仓库。')
   expect(field<HTMLInputElement>(zh.deploymentPromptMaxChars).disabled).toBe(false)
   server.down = true
-  await render('page')
+  await page.render('page')
   expect(text()).toContain(zh.hostNotRunning)
+})
+
+it('shows every active connection with its forge, account, repository and identity, marking the primary', async () => {
+  const accounts = server.setup.accounts!
+  const gitlab = { kind: 'gitlab' as const, login: 'agent-bot', repository: 'acme/widgets', web: 'https://gitlab.example.com' }
+  const gerrit = { kind: 'gerrit' as const, login: 'service-bot', repository: 'infra/widgets', web: 'https://gerrit.example.com' }
+  server.setup = { ...server.setup, machine: { ...server.setup.machine, forge: 'gitlab' }, accounts: { ...accounts,
+    repository: 'acme/widgets', agent: 'agent-bot', forge: gitlab,
+    connections: [
+      { id: 'gitlab', forge: 'gitlab', login: gitlab.login, repository: gitlab.repository, web: gitlab.web, identity: 'personal' },
+      { id: 'gerrit', forge: 'gerrit', login: gerrit.login, repository: gerrit.repository, web: gerrit.web, identity: 'dedicated' },
+    ] } }
+  server.form = fakeForm().form
+  const { render } = pluginPage()
+  await render('page')
+  expect(derivedRows()).toEqual([
+    [zh.deploymentForge, zh.deploymentPrimaryConnection.replace('{forge}', zh['source.gitlab'])],
+    [zh.deploymentRepository, 'acme/widgets'],
+    [zh.deploymentAccount, '@agent-bot'],
+    [zh.deploymentIdentity, zh['identity.personal']],
+    [zh.deploymentForge, zh['source.gerrit']],
+    [zh.deploymentRepository, 'infra/widgets'],
+    [zh.deploymentAccount, '@service-bot'],
+    [zh.deploymentIdentity, zh['identity.dedicated']],
+    [zh.deploymentFeishu, 'Widgets Bot'],
+  ])
+  // A Gerrit-only deployment marks its one connection as primary as well.
+  server.setup = { ...server.setup, machine: { ...server.setup.machine, forge: 'gerrit' }, accounts: { ...accounts,
+    repository: gerrit.repository, agent: gerrit.login, forge: gerrit,
+    connections: [{ id: 'gerrit', forge: 'gerrit', login: gerrit.login, repository: gerrit.repository, web: gerrit.web, identity: 'dedicated' }] } }
+  await render('page')
+  expect(derivedRows()).toEqual([
+    [zh.deploymentForge, zh.deploymentPrimaryConnection.replace('{forge}', zh['source.gerrit'])],
+    [zh.deploymentRepository, 'infra/widgets'],
+    [zh.deploymentAccount, '@service-bot'],
+    [zh.deploymentIdentity, zh['identity.dedicated']],
+    [zh.deploymentFeishu, 'Widgets Bot'],
+  ])
+})
+
+it('keeps the legacy repository and account rows when the host reports no connections', async () => {
+  const { connections: _connections, ...legacy } = server.setup.accounts!
+  server.setup = { ...server.setup, accounts: legacy as unknown as typeof server.setup.accounts }
+  server.form = fakeForm().form
+  const { render } = pluginPage()
+  await render('page')
+  expect(derivedRows()).toEqual([
+    [zh.deploymentForge, 'GitHub'],
+    [zh.deploymentRepository, 'acme/widgets'],
+    [zh.deploymentAgent, '@agent-bot'],
+    [zh.deploymentFeishu, 'Widgets Bot'],
+  ])
+  expect(text()).not.toContain(zh.deploymentIdentity)
 })
 
 it('tells a dsh-superagent that is starting from a browser that cannot write on the Deployment page', async () => {

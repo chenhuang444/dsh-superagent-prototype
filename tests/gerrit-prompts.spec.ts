@@ -1,0 +1,300 @@
+/**
+ * A Gerrit deployment's built-in texts: each file under prompts/forge/gerrit takes the place of the shared file of its name,
+ * and what Gerrit Sessions read names no GitHub or GitLab workflow. The texts are read from their files, so this spec holds
+ * before the runtime registers the Gerrit forge; when it does, the composed prompts and skill are checked as well.
+ */
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import { forgePromptFile, forgeTexts, useForgeTexts } from '../src/app/context.ts'
+import { builtInParts, composePrompt, composeSkill, defaultPrompts } from '../src/app/prompts.ts'
+import { promptFile } from '../src/app/skill-files.ts'
+import { packagePath } from '../src/infra/paths.ts'
+
+afterEach(() => { useForgeTexts('github') })
+
+/** The words of the GitHub and GitLab workflows, which no Gerrit text may use; `agent:`, `[superagent]` and "merge" are Gerrit's own. */
+const FORBIDDEN_WORDS = /\bgh\b|GitHub|github\.com|GitLab|gitlab\.|\bglab\b|pull request|\bPRs?\b|\bMRs?\b|mr_number|pr_number|DSH_SUPERAGENT_GITLAB|DSH_SUPERAGENT_GITHUB|\[bot\]|refs\/pull|refs\/merge-requests|merge[ _-]requests?/i
+const forbiddenWord = (text: string): string | undefined => text.match(FORBIDDEN_WORDS)?.[0]
+/** The shared Feishu skill, which every forge reads, names "a related issue or PR" generically; nothing else in it is GitHub's. */
+const FEISHU_SHARED = 'creating a related issue or PR'
+const gerritWord = (text: string): string | undefined => forbiddenWord(text.replaceAll(FEISHU_SHARED, ''))
+
+/** Every Gerrit override, by its path under prompts/forge/gerrit and without `.md`. */
+const GERRIT_OVERRIDES = ['worker', 'orchestrator', 'work', 'dispatch', 'replies', 'subscriptions', 'admission', 'cli',
+  'handoff', 'handoff-worker', 'team/communication', 'team/scope', 'team/delivery'] as const
+type GerritText = typeof GERRIT_OVERRIDES[number]
+const GERRIT_SKILL_PATH = packagePath('skills', 'dsh-superagent-gerrit', 'SKILL.md')
+/** A Gerrit prompt file as the runtime renders it, read without depending on the forge being registered. */
+const GERRIT_TEXTS = new Map<GerritText, string>(GERRIT_OVERRIDES.map(name => [name, forgePromptFile(name, 'gerrit')]))
+const text = (name: GerritText): string => GERRIT_TEXTS.get(name)!
+/** The skill's own front matter and body, parsed as skill-files.ts does. */
+const SKILL_RAW = readFileSync(GERRIT_SKILL_PATH, 'utf8').replaceAll('\r\n', '\n')
+const SKILL_MATCH = /^---\nname: ([^\n]+)\ndescription: ([^\n]+)\n---\n\n([\s\S]*)$/.exec(SKILL_RAW)
+const SKILL_NAME = SKILL_MATCH?.[1] ?? ''
+const SKILL_DESCRIPTION = SKILL_MATCH?.[2] ?? ''
+const SKILL_BODY = SKILL_MATCH?.[3] ?? ''
+/** The rendered paragraph that starts with `prefix`; promptFile keeps one source paragraph per line. */
+function paragraph(content: string, prefix: string): string {
+  const found = content.split('\n').find(line => line.startsWith(prefix))
+  if (!found) throw new Error(`No rendered paragraph starts with ${JSON.stringify(prefix)}`)
+  return found
+}
+/** Whether the runtime has registered the Gerrit forge skill and built-in parts; false until the lead's wiring lands. */
+const GERRIT_PARTS = (() => { try { return builtInParts('gerrit') } catch { return undefined } })()
+const GERRIT_REGISTERED = !!GERRIT_PARTS && Object.hasOwn(GERRIT_PARTS, 'skill/gerrit')
+
+it('replaces only shared files, each by its own name', () => {
+  const root = packagePath('prompts', 'forge', 'gerrit')
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => relative(root, join(entry.parentPath, entry.name)).replaceAll('\\', '/')).sort()
+  expect(files).toEqual([...GERRIT_OVERRIDES].map(name => `${name}.md`).sort())
+  for (const file of files) expect(existsSync(packagePath('prompts', file)), file).toBe(true)
+  for (const name of GERRIT_OVERRIDES) expect(forgePromptFile(name, 'gerrit'), name).toBe(promptFile(`forge/gerrit/${name}`))
+  // A file with no Gerrit override keeps reading the shared text.
+  expect(forgePromptFile('shared', 'gerrit')).toBe(promptFile('shared'))
+  expect(forgePromptFile('handoff-orchestrator', 'gerrit')).toBe(promptFile('handoff-orchestrator'))
+})
+
+it('gives every Gerrit prompt and skill text that names no GitHub or GitLab workflow', () => {
+  // The detector catches the workflow words this test exists to exclude, and lets Gerrit's own words through.
+  for (const sample of ['run gh pr list', 'open a merge request', 'GitLab', 'GitHub', 'mr_number', 'pull request'])
+    expect(forbiddenWord(sample), sample).toBeDefined()
+  expect(forbiddenWord('agent: **[superagent]** at a merge of changes')).toBeUndefined()
+
+  for (const name of GERRIT_OVERRIDES) {
+    expect(text(name).trim().length, name).toBeGreaterThan(0)
+    expect(forbiddenWord(text(name)), name).toBeUndefined()
+    // Gerrit resources are single-page; a worker must never wait for a next_resource field.
+    expect(text(name), name).not.toContain('next_resource')
+  }
+  expect(SKILL_BODY).not.toContain('next_resource')
+  expect(SKILL_MATCH, 'SKILL.md front matter').not.toBeNull()
+  expect(SKILL_NAME).toBe('dsh-superagent-gerrit')
+  expect(SKILL_DESCRIPTION.trim().length).toBeGreaterThan(0)
+  expect(SKILL_BODY.trim().length).toBeGreaterThan(0)
+  expect(forbiddenWord(SKILL_RAW), 'SKILL.md').toBeUndefined()
+})
+
+it('tells Gerrit Sessions the host-mediated change workflow and the actions a worker never takes', () => {
+  const worker = text('worker'), work = text('work'), delivery = text('team/delivery'), cli = text('cli')
+  const communication = text('team/communication'), subscriptions = text('subscriptions'), skill = SKILL_BODY
+
+  // Host tools only: read through orchestrator_read and the local mirror; write only through the gerrit_* tools.
+  for (const tool of ['gerrit_upload', 'gerrit_reply', 'gerrit_resolve', 'gerrit_add_reviewer', 'gerrit_request_attention'])
+    expect(worker, tool).toContain(tool)
+  expect(worker).toContain('Write to Gerrit only with the gerrit_* tools')
+  expect(delivery).toContain('gerrit_add_reviewer')
+  expect(delivery).toContain('gerrit_request_attention')
+  expect(worker).toContain('there is no Gerrit CLI for workers')
+  expect(worker).toMatch(/never run git push/i)
+  expect(worker).toMatch(/never call Gerrit's REST API/i)
+  expect(worker).toContain('orchestrator_read')
+  expect(worker).toContain('gerrit/changes/<n>')
+  expect(worker).toContain('$DSH_SUPERAGENT_GERRIT_MIRROR')
+  expect(cli).toContain('There is no Gerrit CLI for workers')
+  expect(cli).toContain('no Gerrit credential')
+  expect(cli).toMatch(/never call Gerrit's REST API or run git push/i)
+  expect(cli).toContain('gerrit/changes/<n>')
+  expect(cli).toContain('next_offset')
+  expect(cli).toContain('single-page')
+  expect(skill).toContain('There is no Gerrit CLI for workers')
+  expect(skill).toMatch(/never run `git push`/)
+  expect(skill).toContain('gerrit/changes/<n>')
+  expect(skill).toContain('$DSH_SUPERAGENT_GERRIT_MIRROR')
+
+  // cli.md explains the Gerrit environment variables the worker works with.
+  for (const name of ['DSH_SUPERAGENT_GERRIT_URL', 'DSH_SUPERAGENT_GERRIT_PROJECT', 'DSH_SUPERAGENT_GERRIT_ACCOUNT',
+    'DSH_SUPERAGENT_GERRIT_IDENTITY', 'DSH_SUPERAGENT_GERRIT_TRIGGER', 'DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL',
+    'DSH_SUPERAGENT_GERRIT_CHANGE', 'DSH_SUPERAGENT_GERRIT_CHANGE_URL', 'DSH_SUPERAGENT_GERRIT_TOPIC',
+    'DSH_SUPERAGENT_GERRIT_MIRROR', 'DSH_SUPERAGENT_REPO_ID', 'DSH_SUPERAGENT_REPO_PROJECT', 'DSH_SUPERAGENT_REPO_ROLE',
+    'DSH_SUPERAGENT_GROUP_NAME', 'DSH_SUPERAGENT_GROUP_DIR']) expect(cli, name).toContain(name)
+
+  // One change per ticket and repository; the host adds Change-Id and topic, and uploads on the ticket branch.
+  expect(worker).toContain('Commit on the ticket branch prepare created for you')
+  expect(worker).toContain('Keep one change per ticket and repository')
+  expect(worker).toContain('adds a Change-Id when the commit has none')
+  expect(worker).toContain('$DSH_SUPERAGENT_GERRIT_TOPIC')
+  expect(work).toContain('adds a Change-Id when missing')
+  expect(work).toContain('sets the topic')
+  expect(work).toMatch(/never run git push/)
+  expect(skill).toContain('one change per ticket and repository')
+  expect(skill).toContain('adds a Change-Id when the commit has none')
+  expect(skill).toContain('prepares your ticket directory from its local mirror')
+
+  // A source change receives comments only.
+  expect(worker).toContain('receives comments only')
+  expect(worker).toContain('never upload to it with gerrit_upload')
+  expect(work).toContain('A source change receives comments only')
+  expect(skill).toContain('never upload to it')
+
+  // Never vote, Submit, abandon or restore, or edit project configuration: a person reviews and merges by submitting.
+  expect(worker).toContain('Never vote')
+  expect(worker).toContain('never Submit, abandon or restore a change')
+  expect(worker).toContain('never modify project configuration')
+  expect(worker).toContain('a person reviews, votes and submits or abandons every change')
+  expect(delivery).toContain('Never vote on a change')
+  expect(delivery).toContain('never Submit, abandon or restore a change')
+  expect(delivery).toMatch(/a person reviews, votes and merges every change by submitting it/)
+  expect(skill).toContain('never Submit, abandon or restore a change')
+  expect(skill).toContain('never call Gerrit\'s REST API')
+
+  // Votes and label changes never wake; merge/abandon ends the ticket.
+  expect(text('orchestrator')).toContain('A Gerrit change ends its ticket when a person submits or abandons it')
+  expect(text('subscriptions')).toContain('A verified change submission ends the bound tickets as merged, and an abandonment ends them as closed')
+  expect(worker).toContain('pure votes and label changes never wake you')
+  expect(worker).toContain('only explicitly addressed comments reach you')
+  expect(skill).toContain('it ends as closed')
+  expect(skill).toContain('the ticket ends as merged')
+
+  // change_number reporting for the ticket's bound change.
+  expect(work).toContain('with change_number')
+  expect(skill).toContain('orchestrator_report')
+  expect(skill).toContain('change_number')
+  expect(skill).toContain('state: progress')
+
+  // Pure votes never wake, so the change summary exposes current votes and approvals in `labels`.
+  for (const [name, content] of [['cli', cli], ['skill', skill]] as const) {
+    expect(content, name).toContain('When a change has votes, the summary also carries `labels`')
+    expect(content, name).toContain('votes: [{ by, value, at? }]')
+    expect(content, name).toContain('approved?')
+    expect(content, name).toContain('since pure votes and label changes never wake the agent')
+  }
+  expect(skill).toContain('labels?')
+  expect(worker).toContain("read current votes and approvals in the change summary's `labels`")
+  expect(work).toContain("read the change summary's `labels`")
+  expect(communication).toContain("read the summary's `labels`, messages and comments")
+  expect(subscriptions).toContain("the change summary's `labels` lists the current votes")
+})
+
+it('tells personal and dedicated Gerrit Sessions who addresses them and who signs their comments', () => {
+  const worker = text('worker'), communication = text('team/communication'), skill = SKILL_BODY
+
+  // Personal: line-start agent: only; @account is for the person; ordinary comments on the agent's own change still need it.
+  const personal = paragraph(worker, 'When $DSH_SUPERAGENT_GERRIT_IDENTITY is personal')
+  expect(personal).toContain('$DSH_SUPERAGENT_GERRIT_TRIGGER:')
+  expect(personal).toContain('`agent:` by default')
+  expect(personal).toContain('only @mentions the account is for the person')
+  expect(personal).toContain('Even an ordinary comment on your own change needs that trigger')
+  // Everything the host posts is signed under personal; the prefix and footer are outbound only and never in commit messages.
+  const signing = paragraph(worker, 'The host signs every comment and reply it posts on a change')
+  expect(signing).toContain('[superagent]')
+  expect(signing).toContain('footer')
+  expect(signing).toContain('outbound signatures only')
+  expect(signing).toContain('commit messages or change descriptions')
+  expect(signing).toContain('does not address you')
+  // Dedicated: address the service account by @ or email, and no [superagent] prefix or footer.
+  const dedicated = paragraph(worker, 'Under dedicated identity')
+  expect(dedicated).toContain('@$DSH_SUPERAGENT_GERRIT_ACCOUNT')
+  expect(dedicated).toContain('email addresses')
+  expect(dedicated).toMatch(/no `\[superagent\]` prefix or footer/)
+  expect((dedicated.match(/\[superagent\]/g) ?? []).length).toBe(1)
+
+  // The Communication section states the same signing and trigger rules.
+  const commSigning = paragraph(communication, 'The host signs every comment and reply it posts on a change')
+  expect(commSigning).toContain('[superagent]')
+  expect(commSigning).toContain('under dedicated identity it carries neither')
+  expect(commSigning).toContain('outbound signatures only')
+  expect(commSigning).toContain('never put either in commit messages or change descriptions')
+  const commTriggers = paragraph(communication, "A person's addressed comment wakes you")
+  expect(commTriggers).toContain('ordinary comment on your own change still needs the trigger')
+  expect(commTriggers).toContain('Pure votes, label changes and unaddressed comments do not wake you')
+
+  // The skill says the same.
+  expect(skill).toContain('`agent:` by default')
+  expect(skill).toContain('`[superagent]`')
+  expect(skill).toContain('Under dedicated identity')
+  expect(skill).toContain('neither `[superagent]` nor the footer')
+  expect(skill).toContain('only explicitly addressed comments do')
+})
+
+it('tells Gerrit Sessions how to work in a requirement group and who submits changes', () => {
+  const worker = text('worker'), work = text('work'), communication = text('team/communication'), delivery = text('team/delivery')
+  const dispatch = text('dispatch'), replies = text('replies'), orchestrator = text('orchestrator'), admission = text('admission')
+  const subscriptions = text('subscriptions'), skill = SKILL_BODY
+
+  // Every change in the group shares the group's topic; peer messages and the shared directory coordinate the group.
+  for (const [name, content] of [['worker', worker], ['work', work], ['delivery', delivery], ['skill', skill]] as const) {
+    expect(content, name).toContain('$DSH_SUPERAGENT_GROUP_NAME')
+    expect(content, name).toContain('$DSH_SUPERAGENT_GERRIT_TOPIC')
+  }
+  expect(worker).toContain('host sets it on upload')
+  expect(worker).toContain('one change per ticket and repository')
+  expect(worker).toContain('peer messages')
+  expect(worker).toContain('orchestrator_group_message')
+  expect(worker).toContain('$DSH_SUPERAGENT_GROUP_DIR')
+  expect(worker).toContain("continue your part when a peer's ending event wakes you")
+  expect(skill).toContain('Every Gerrit change in the group shares the topic')
+  expect(skill).toContain('orchestrator_group_message')
+  expect(skill).toContain('$DSH_SUPERAGENT_GROUP_DIR')
+
+  // A base or shared library change waits for a person to submit or publish it; people order cross-forge landings.
+  expect(work).toContain('A base or shared library change waits for a person to submit or publish it')
+  expect(work).toContain('across repositories and forges, people decide the order in which changes land')
+  expect(work).toContain('a group ends only after every ticket ended')
+  expect(communication).toContain('with one end notice per channel for submitted or abandoned changes')
+  expect(communication).toContain('A base or shared library change waits for a person to submit or publish it')
+  expect(communication).toContain('people decide the order in which changes across repositories and forges land')
+  expect(communication).toContain("the main Session sends the group's result only after the group ended")
+  expect(delivery).toContain('A base or shared library change waits for a person to submit or publish it')
+  expect(delivery).toContain('A requirement group spanning repositories on different forges has its submit or merge order chosen by people')
+  expect(delivery).toContain('never set or change the topic yourself')
+  expect(skill).toContain('A base or shared library change waits for a person to submit or publish it')
+  expect(skill).toContain('a group spanning repositories on different forges has its submit or merge order chosen by people')
+
+  // Dispatch, replies, orchestrator and admission know the group lifecycle and the single result.
+  expect(dispatch).toContain('requirement group')
+  expect(dispatch).toContain('group_ended relay')
+  expect(dispatch).toContain('any member ticket id')
+  expect(dispatch).toContain('web!12')
+  expect(dispatch).toContain('one ticket per repository')
+  expect(dispatch).toContain('order in which changes across repositories and forges land')
+  expect(replies).toContain('group_ended relay')
+  expect(replies).toContain('any member ticket id')
+  expect(orchestrator).toContain('requirement group')
+  expect(orchestrator).toContain('group_ended')
+  expect(orchestrator).toContain('people decide the order in which changes across repositories and forges land')
+  expect(subscriptions).toContain('primary ticket owns the source thread')
+  expect(admission).toContain('source_repo')
+  expect(admission).toContain('repositories')
+  expect(admission).toContain('requirement group')
+  expect(admission).toContain('one ticket per repository')
+  expect(admission).toContain('Gerrit change candidate')
+})
+
+it.skipIf(!GERRIT_REGISTERED)('gives a Gerrit deployment built-in parts, prompts and skill that name no GitHub or GitLab workflow', () => {
+  useForgeTexts('gerrit')
+  const parts = builtInParts('gerrit')
+  expect(Object.keys(parts)).toContain('skill/gerrit')
+  expect(Object.keys(parts)).toContain('skill/feishu')
+  expect(Object.keys(parts)).not.toContain('skill/github')
+  expect(Object.keys(parts)).not.toContain('skill/gitlab')
+  expect(Object.keys(builtInParts('github'))).not.toContain('skill/gerrit')
+  for (const [key, part] of Object.entries(parts)) expect(gerritWord(part.text), key).toBeUndefined()
+
+  const texts = forgeTexts('gerrit')
+  for (const [name, content] of Object.entries(texts.teamDefaults)) expect(gerritWord(content), name).toBeUndefined()
+  expect(texts.teamDefaults.communication).toBe(text('team/communication'))
+  expect(texts.teamDefaults.scope).toBe(text('team/scope'))
+  expect(texts.teamDefaults.delivery).toBe(text('team/delivery'))
+  expect(texts.sourceSkills.gerrit).toBe(SKILL_BODY)
+  expect(texts.mainAdmissionPolicy).toBe(text('admission'))
+  expect(texts.cliNotes).toBe(text('cli'))
+
+  const config = defaultPrompts()
+  const prompts = { orchestrator: composePrompt(config, 'orchestrator'), worker: composePrompt(config, 'worker') }
+  const skill = composeSkill(config, 'gerrit')
+  for (const [name, content] of Object.entries({ ...prompts, gerrit: skill })) expect(gerritWord(content), name).toBeUndefined()
+  expect(prompts.worker).toContain('gerrit_upload')
+  expect(prompts.worker).toContain('$DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL')
+  expect(prompts.worker).toContain('$DSH_SUPERAGENT_GERRIT_MIRROR')
+  expect(prompts.worker).toContain('[superagent]')
+  expect(prompts.orchestrator).toContain('Never vote, Submit, abandon or restore a change')
+  expect(prompts.orchestrator).toContain('group_ended relay')
+  expect(skill).toContain('gerrit/changes/<n>')
+  expect(skill).toContain('change_number')
+  expect(skill).toContain('orchestrator_group_message')
+  expect(skill).toContain('$DSH_SUPERAGENT_GROUP_NAME')
+  expect(composeSkill(config, 'github')).toBe('')
+  expect(composeSkill(config, 'gitlab')).toBe('')
+})

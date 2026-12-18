@@ -43,6 +43,12 @@ it('words every setup problem the host words by code, in both languages', () => 
     || !en[`setup.${code}` as DshSuperagentKey])).toEqual([])
 })
 
+it('points every setup problem place at the settings that fix it, in both languages', () => {
+  const places = [...new Set(Object.values(SETUP_PROBLEMS).map(([place]) => place))]
+  expect(places.filter(place => !zh[`problemSetupFix.${place}` as DshSuperagentKey]
+    || !en[`problemSetupFix.${place}` as DshSuperagentKey])).toEqual([])
+})
+
 it('words every glossary term, its meaning and its value labels in both languages', () => {
   const terms = Object.values(GLOSSARY).flat()
   expect(terms.filter(key => !zh[`term.${key}` as DshSuperagentKey] || !en[`term.${key}` as DshSuperagentKey]

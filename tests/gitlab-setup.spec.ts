@@ -54,7 +54,7 @@ describe('GitLab setup', () => {
     expect(deployment).not.toHaveProperty('github')
     expect(deployment.gitlab).not.toHaveProperty('workerCli')
     // Without companion repositories the catalog holds the primary repository alone, named by its canonical path.
-    expect(deployment.repos).toEqual([{ id: 'main', forge: 'gitlab', source: 'gitlab', project: 'acme/widgets', projectId: 42,
+    expect(deployment.repos).toEqual([{ id: 'main', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/widgets', projectId: 42,
       defaultBranch: 'main', web: 'https://gitlab.example.com' }])
     expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos'], feishu: ['cli'],
       meego: ['cli', 'profile'] })
@@ -131,8 +131,8 @@ describe('GitLab setup', () => {
       expect(calls.map(argv => argv[4])).toEqual(['user', 'projects/acme%2Fwidgets', 'projects/acme%2Fold-web', 'personal_access_tokens/self'])
       expect(deployment.repository).toBe('acme/widgets')
       expect(deployment.repos).toEqual([
-        { id: 'main', forge: 'gitlab', source: 'gitlab', project: 'acme/widgets', projectId: 42, defaultBranch: 'main', web: 'https://gitlab.example.com' },
-        { id: 'web', forge: 'gitlab', source: 'gitlab', project: 'acme/platform/web', projectId: 43, defaultBranch: 'develop',
+        { id: 'main', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/widgets', projectId: 42, defaultBranch: 'main', web: 'https://gitlab.example.com' },
+        { id: 'web', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/platform/web', projectId: 43, defaultBranch: 'develop',
           web: 'https://gitlab.example.com', description: 'Frontend web app', prepare: 'npm ci', cleanup: 'npm run clean' },
       ])
       expect(deployment.gitlab).toMatchObject({ projectId: 42, accessLevel: 30 })
@@ -142,7 +142,7 @@ describe('GitLab setup', () => {
       const noBranch = { ...WEB, default_branch: null }
       const deployment = await resolveGitlab(machine(), withRepos([{ id: 'web', project: 'acme/web', description: '', prepare: '', cleanup: '  ' }]),
         fake(answersWithWeb({ 'gitlab.example.com projects/acme%2Fweb': noBranch })), path)
-      expect(deployment.repos[1]).toEqual({ id: 'web', forge: 'gitlab', source: 'gitlab', project: 'acme/web', projectId: 43, web: 'https://gitlab.example.com' })
+      expect(deployment.repos[1]).toEqual({ id: 'web', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/web', projectId: 43, web: 'https://gitlab.example.com' })
     })
     it('verifies Developer access on each companion and names the repository in setup errors', async () => {
       const repos = [{ id: 'web', project: 'acme/web' }]

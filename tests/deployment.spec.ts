@@ -57,7 +57,7 @@ describe('configuration schema', () => {
     expect(machineOf(Config({ stateDir: join(dir, 'state') })).forge).toBe('github')
     expect(machineOf(Config({ stateDir: join(dir, 'state'), forge: 'gitlab' })).forge).toBe('gitlab')
     expect(() => Config({ stateDir: join(dir, 'state'), forge: 'gitea' as never })).toThrow()
-    expect(() => machineOf({ ...Config({ stateDir: join(dir, 'state') }), forge: 'gitea' } as never)).toThrow('forge takes only github or gitlab')
+    expect(() => machineOf({ ...Config({ stateDir: join(dir, 'state') }), forge: 'gitea' } as never)).toThrow('forge takes only github or gitlab or gerrit')
   })
   it('names keys the configuration does not define, and where the values of older keys live now', () => {
     const raw = minimal({ repository: 'acme/widgets', repositoryPath: '/srv/widgets', blockedCommands: [], author: { name: 'Alice' }, extra: 1 })
@@ -112,7 +112,7 @@ describe('setup', () => {
     expect(deployment).toMatchObject({ repository: 'acme/widgets', github: { cli: join(dir, 'bin', 'gh'), login: 'Agent-Bot', noreply: '7+Agent-Bot@users.noreply.github.com' } })
     expect(deployment.github).toEqual({ cli: join(dir, 'bin', 'gh'), login: 'Agent-Bot', noreply: '7+Agent-Bot@users.noreply.github.com' })
     // A GitHub deployment has only the primary repository, named by the canonical repository GitHub reported.
-    expect(deployment.repos).toEqual([{ id: 'main', forge: 'github', source: 'github', project: 'acme/widgets', web: 'https://github.com' }])
+    expect(deployment.repos).toEqual([{ id: 'main', forge: 'github', source: 'github', connection: 'github', project: 'acme/widgets', web: 'https://github.com' }])
     expect(deployment).not.toHaveProperty('feishu')
     // A renamed repository is still resolved by its old name; notifications carry GitHub's current full_name.
     expect((await resolveDeployment(machine(), { repository: 'acme/gadgets', cli: 'gh' }, probe, path)).repository).toBe('acme/widgets')

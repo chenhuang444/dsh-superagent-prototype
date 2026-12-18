@@ -3,8 +3,9 @@
 import { act } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { zh } from '../src/client/locales.ts'
+import { gerritKind } from '../src/sources/gerrit.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field, at } from './fixtures/panel.tsx'
-import { server, problemOf, droppedReply, useGitlabSource } from './fixtures/panel-server.ts'
+import { server, problemOf, droppedReply, useGitlabSource, useGerritSource } from './fixtures/panel-server.ts'
 
 usePanel()
 it('shows each Source\'s state on the Source status and opens its settings from a setup problem', async () => {
@@ -152,6 +153,34 @@ it('edits the GitLab Source\'s companion repositories as labeled cards and saves
   expect(server.settings.sources.gitlab!.config).toMatchObject({ repos: [{ id: 'web' }, { id: 'proto', project: 'acme/proto' }] })
 })
 
+it('renders the Gerrit Source\'s fields and identity choices from its kind', async () => {
+  useGerritSource()
+  at({ page: 'settings', query: { group: 'source' } })
+  await mount()
+  const card = () => document.getElementById('dt-source-gerrit')!
+  expect(card().querySelector('.dt-card-title')?.textContent).toBe('Gerrit')
+  // Text and select fields show the labels their kind declares; the companion repositories stay a rows field, and the advanced tunables fold away.
+  const fields = gerritKind.fields.filter(field => field.type !== 'rows' && !field.advanced)
+  expect([...card().querySelectorAll('label')].map(label => label.textContent)).toEqual(fields.map(field => field.label.zh))
+  const fieldOf = (key: string) => gerritKind.fields.find(field => field.key === key)!
+  expect(card().textContent).toContain(fieldOf('repos').label.zh)
+  expect(card().textContent).not.toContain(fieldOf('pollSeconds').label.zh)
+  // The credential field holds the saved path, not a fact; the identity control offers both Gerrit identities, the default selected.
+  const control = (key: string) => {
+    const label = [...card().querySelectorAll('label')].find(item => item.textContent === fieldOf(key).label.zh) as HTMLLabelElement
+    return document.getElementById(label.htmlFor)
+  }
+  expect(control('credential')).toHaveProperty('value', '/tmp/gerrit.netrc')
+  const identity = fieldOf('identity')
+  if (identity.type !== 'select') throw new Error('The Gerrit identity field must select one of its identities')
+  expect([...card().querySelectorAll('[role="tab"]')].map(item => [item.textContent, item.getAttribute('aria-selected')]))
+    .toEqual(identity.options.map(option => [option.label.zh, String(option.value === 'dedicated')]))
+  // The saved trigger default shows in its text field.
+  expect(control('trigger')).toHaveProperty('value', 'agent')
+  await click([...card().querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes('高级'))!)
+  expect(card().textContent).toContain(fieldOf('pollSeconds').label.zh)
+})
+
 
 it('shows the account each CLI signs in as, and keeps a saved CLI on screen while dsh-superagent restarts', async () => {
   await mount()
@@ -212,6 +241,25 @@ it('points a setup problem at the settings that fix it', async () => {
   expect(text()).toContain('部署检查未通过：git 没有读取 dsh-superagent 为 github.com 写的凭据配置')
 })
 
+it('shows a Gerrit setup problem on its Source card, and words its fix and where it is made', async () => {
+  useGerritSource()
+  server.setup = { ...server.setup, problem: problemOf('gerritProjectUnreadable', { account: 'service-bot', project: 'infra/widgets' }) }
+  // jsdom has no scrolling; mock scrollIntoView to record which card the link brings into view.
+  const scroll = vi.fn()
+  Element.prototype.scrollIntoView = scroll
+  await mount()
+  expect(text()).toContain(zh.problemSetup)
+  const detail = '@service-bot 读不到 Gerrit 项目 infra/widgets。'
+  expect(text()).toContain(detail)
+  expect(text()).toContain(zh['problemSetupFix.gerrit'])
+  await click(find(zh.problemSetup, 'button, a, [role="button"]'))
+  expect(tab(zh['tab.settings']).getAttribute('aria-selected')).toBe('true')
+  const card = document.getElementById('dt-source-gerrit')!
+  expect(card.textContent).toContain(zh.setupProblem.replace('{detail}', detail))
+  expect(scroll.mock.contexts).toContain(card)
+  delete (Element.prototype as Partial<Element>).scrollIntoView
+})
+
 it('shows a failed Feishu bot check as a problem of the Feishu Source only, with a check after a fix outside dsh-superagent', async () => {
   server.setup = { ...server.setup, feishuProblem: problemOf('feishuBotNotReady', { app: 'cli_bot', status: 'missing' }),
     accounts: { ...server.setup.accounts!, feishu: null } }
@@ -265,6 +313,17 @@ it('shows a Source\'s health in the interface language, and a diagnostic as repo
   expect(github.textContent).not.toContain('consecutive')
   const feishu = all('.dt-form > .dt-list > .dt-row').find(row => row.querySelector('.dt-row-name')?.textContent === '飞书')!
   expect(feishu.querySelector('.dt-mono')?.textContent).toBe('socket closed')
+})
+
+it('names the Gerrit Source and its health in the interface language', async () => {
+  useGerritSource()
+  server.health = { gerrit: { state: 'error', detail: '3 consecutive failed polls; last: EOF', code: 'pollFailures', values: { count: '3',
+    error: 'EOF' } } }
+  await mount()
+  await click(zh['tab.source'])
+  const gerrit = all('.dt-form > .dt-list > .dt-row').find(row => row.querySelector('.dt-row-name')?.textContent === 'Gerrit')!
+  const health = zh['healthCode.pollFailures'].replace('{count}', '3').replace('{error}', 'EOF')
+  expect(gerrit.textContent).toContain(`${zh['health.gerrit']}${zh.labelSeparator}${health}`)
 })
 
 it('shows a refused Source save with the output of the tool that failed on its own line', async () => {

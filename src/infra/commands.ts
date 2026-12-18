@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { githubOf, gitlabOf, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
+import { gerritOf, githubOf, gitlabOf, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
+import { gerritRequest } from '../forge/gerrit-http.ts'
 
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
@@ -150,6 +151,15 @@ export class Commands {
     const { projectId } = this.repo
     if (projectId === undefined) throw new Error(`Repository ${this.repo.id} has no GitLab project id`)
     return ['api', '--hostname', host, path ? `projects/${projectId}/${path}` : `projects/${projectId}`, ...flags]
+  }
+  /**
+   * Calls the Gerrit REST API on a path relative to `/a/` using the deployment's Gerrit credential, validating JSON output
+   * when a schema is provided. Callers build project- or change-scoped paths themselves; absolute paths and `..` are refused.
+   * @throws CliError with Gerrit's HTTP status as `code` on failure.
+   */
+  async gerrit<T>(schema: z.ZodType<T>, method: string, path: string, body?: unknown): Promise<T> {
+    if (outside(path)) throw new Error('Gerrit calls are restricted to configured projects and changes')
+    return gerritRequest(gerritOf(this.deployment), { method, path, body, signal: this.signal }).then(raw => schema.parse(raw))
   }
   /**
    * Runs the Feishu bot's `lark-cli` and returns the JSON `data` payload.

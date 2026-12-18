@@ -3,7 +3,7 @@ import type { OutboundMessage } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { gitlabLink, sendGitlab } from '../src/sources/gitlab-channel.ts'
 import { gitlabChannel } from '../src/sources/gitlab-trigger.ts'
-import { testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testGitlab, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { glab, note, refused, WEB, WEB_REPO } from './fixtures/gitlab.ts'
 
 const commands = new Commands(() => testMultiRepoDeployment(), {}, new AbortController().signal)
@@ -69,6 +69,23 @@ it('posts an acknowledgement as a note when there is nothing to react to, or the
   const reply = glab(commands, { 'merge_requests/34/discussions/abcdef12/notes': { id: 10 } })
   expect(await sendGitlab({ commands }, message(gitlabChannel(true, 34, 'abcdef12', undefined, { note: '5' })))).toBe('sent')
   expect(reply.calls.filter(call => call.flags.includes('POST')).map(call => call.path)).toEqual(['merge_requests/34/discussions/abcdef12/notes'])
+})
+
+it('starts and signs a personal note and acknowledgement fallback', async () => {
+  const personal = new Commands(() => testMultiRepoDeployment({ gitlab: testGitlab({ identity: 'personal' }) }), {}, new AbortController().signal)
+  const posted: string[] = []
+  const push = (flags: string[]) => {
+    if (!flags.includes('POST')) return []
+    posted.push(flags.find(flag => flag.startsWith('body='))!.slice('body='.length))
+    return { id: 9 }
+  }
+  glab(personal, { 'issues/12/notes': push, 'merge_requests/34/notes': push })
+  expect(await sendGitlab({ commands: personal }, message())).toBe('sent')
+  expect(await sendGitlab({ commands: personal }, ack(gitlabChannel(true, 34)))).toBe('sent')
+  expect(posted).toEqual([
+    `**[superagent]**\n\nOn it.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot. 👉 To address the agent, start a comment with \`agent:\`; mentioning @${'\u200b'}agent-bot reaches the person.</sub>\n\n<!-- dsh-superagent:m1 -->`,
+    `**[superagent]**\n\n收到：改按钮文字。\n\n<sub>—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 \`agent:\`；直接 @${'\u200b'}agent-bot 是找本人。</sub>\n\n<!-- dsh-superagent:a1 -->`,
+  ])
 })
 
 it('answers gone for a locked Issue, and throws for other failures so the outbox retries', async () => {

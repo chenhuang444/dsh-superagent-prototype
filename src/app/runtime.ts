@@ -17,7 +17,10 @@ import { Engine, key, reasonText, ticketRepoId, type ChannelRef, type EngineForS
 import { allowedSender, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { Commands } from '../infra/commands.ts'
-import type { Deployment, Machine } from '../deployment.ts'
+import { repoForTicket, type Deployment, type Machine } from '../deployment.ts'
+import { forgeOf } from '../forge/index.ts'
+import type { Forge, ForgeKind } from '../forge/types.ts'
+import { prepareGerritWorkspace } from '../forge/gerrit-git.ts'
 import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
 import type { SetupProblem } from '../setup.ts'
 import { DshExecutor, sourceTrigger, ticketWorktreeName, workerSessionId } from '../executor/dsh.ts'
@@ -40,6 +43,7 @@ import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
 import { feishuSettings } from '../sources/feishu.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
+import { ticketForge } from './repos.ts'
 import { Sessions } from './sessions.ts'
 import { Settings } from './settings.ts'
 import { Workspaces } from './workspaces.ts'
@@ -48,7 +52,7 @@ import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 /** The code hosts' display names in fixed notes to workers. */
-const FORGE_NAMES: Readonly<Record<string, string>> = { github: 'GitHub', gitlab: 'GitLab' }
+const FORGE_NAMES: Readonly<Record<string, string>> = { github: 'GitHub', gitlab: 'GitLab', gerrit: 'Gerrit' }
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -107,7 +111,10 @@ export class Runtime extends Service implements SourceHost {
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
       const feishu = () => setup.configured() && !!setup.deployment.feishu
-      const prompts = this.prompts = new Prompts(store, () => machine.promptMaxChars.get(), deployed, feishu)
+      const prompts = this.prompts = new Prompts(store, () => machine.promptMaxChars.get(), deployed, feishu,
+        // Workers compose from their repository's forge; the main Session follows the primary forge and registers every
+        // active forge's skill.
+        { forges: () => setup.forges, forgeOf: ticket => setup.configured() ? ticketForge(setup.deployment, ticket, machine.forge) : machine.forge })
       const masterId = store.get(KV.runtime.masterId) ?? `orchestrator-${key(machine.stateDir)}`
       store.set(KV.runtime.masterId, masterId)
       const commands = this.commands = new Commands(() => setup.deployment, setup.commandEnvironment, this.lifetime)
@@ -123,7 +130,8 @@ export class Runtime extends Service implements SourceHost {
         repos: () => setup.configured() ? setup.deployment.repos : [] }
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
-      const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, forge: machine.forge, get masterId() { return runtime.masterId }, context: ctx,
+      const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, forge: machine.forge,
+        get forges() { return setup.forges }, get masterId() { return runtime.masterId }, context: ctx,
         promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize, sourceLink: link }
       const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterId,
@@ -138,7 +146,13 @@ export class Runtime extends Service implements SourceHost {
         cleanupCommand: ticket => this.cleanupCommand(ticket) })
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, workspaces, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
-        prepareCommand: ticket => this.prepareCommand(ticket), repliedTo: trigger => repliedTo({ store, sources }, trigger) })
+        prepareCommand: ticket => this.prepareCommand(ticket),
+        // A Gerrit ticket's workspace is cloned by the host from its local mirror, as workers hold no Gerrit credential.
+        prepareBase: async (ticket, directory, _env, signal) => {
+          const repo = repoForTicket(this.setup.deployment, ticket)
+          if (repo.forge === 'gerrit') await prepareGerritWorkspace({ deployment: this.setup.deployment, repo, ticket, directory, signal })
+        },
+        repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.promptMaster(id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
@@ -169,12 +183,13 @@ export class Runtime extends Service implements SourceHost {
           if (event.type === 'ticket.created') store.afterCommit(() => { workspaces.request() })
           // A requirement group ends once every ticket ended: one merged channel notice, and one relay asking for its result.
           if (event.type === 'group.ended' && setup.configured()) this.groupEnded(event.data.groupId, event.data.outcome)
-          // Notify the ticket's conversations whenever it ends with its review (a pull request, a change) merged or closed.
-          // A group's tickets leave that to the group's single merged notice.
+          // Notify the ticket's conversations whenever it ends with its review (a pull request, a merge request, a Gerrit
+          // change) merged or closed, as its own repository's forge words it. A group's tickets leave that to the group's
+          // single merged notice.
           const ended = event.type === 'ticket.ended' ? store.tickets.get(event.data.ticketId) : undefined
           if (ended && !ended.groupId && setup.configured()) {
             const request = store.triggers.get(ended.origin.triggerId)?.text ?? ''
-            for (const message of setup.forge.review.endNotices(ended, request, setup.deployment)) outbox.send(message)
+            for (const message of this.forgeForTicket(ended).review.endNotices(ended, request, setup.deployment)) outbox.send(message)
           }
         } })
       // Update the `evals` health entry on every pass if an evaluation failed as unavailable within the last hour.
@@ -189,6 +204,9 @@ export class Runtime extends Service implements SourceHost {
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, sources,
         get deployment() { return setup.deployment },
         forge: setup.forge, get forgeContext() { return runtime.context({ kind: setup.forge.source, health: [setup.forge.source] }) },
+        // A worker's tools, review binding and Source context follow its repository's forge; the primary is the fallback.
+        forgeFor: kind => runtime.forgeFor(kind),
+        forgeContextFor: kind => runtime.context({ kind, health: [kind] }),
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
       this.ready = this.initialize()
@@ -213,7 +231,8 @@ export class Runtime extends Service implements SourceHost {
   links(): LinkTarget {
     const resolved = this.setup.configured() ? this.setup.deployment : undefined
     const links = resolved ? { repository: resolved.repository, ...(resolved.feishu ? { feishu: resolved.feishu } : {}),
-      ...(resolved.gitlab ? { gitlab: { url: resolved.gitlab.url } } : {}) } : {}
+      ...(resolved.gitlab ? { gitlab: { url: resolved.gitlab.url } } : {}),
+      ...(resolved.gerrit ? { gerrit: { url: resolved.gerrit.url } } : {}) } : {}
     return channel => this.sources.link(channel, links)
   }
   ticketEnvironment(ticket: Ticket): Variable[] {
@@ -235,13 +254,32 @@ export class Runtime extends Service implements SourceHost {
       : environmentOf({ deployment: this.setup.deployment, sources: this.sources, settings, ticket: { id: '', name, directory } })
     return Object.fromEntries(variables.map(variable => [variable.key, variable.value]))
   }
-  /** The prepare command for `ticket`: its repository's own prepare command when set, else the global `executor.prepare`. */
+  /**
+   * The prepare command for `ticket`. For the primary forge's repositories: the repository's own prepare command when set,
+   * else the global `executor.prepare`. A repository of another forge (a Gerrit repository in a GitLab/GitHub-primary
+   * deployment) runs only its own prepare command: the global one is written for the primary forge's repositories, and the
+   * host prepares the Gerrit workspace from its mirror before it (`prepareBase`).
+   */
   private prepareCommand(ticket: Ticket): string {
-    return this.repoCommand(ticket, 'prepare') ?? this.store.settings().executor.prepare.trim()
+    const own = this.repoCommand(ticket, 'prepare')
+    if (this.otherForge(ticket)) return own ?? ''
+    return own ?? this.store.settings().executor.prepare.trim()
   }
-  /** The cleanup command for `ticket` (or for a directory no ticket names): its repository's own, else the global `executor.cleanup`. */
+  /**
+   * The cleanup command for `ticket` (or for a directory no ticket names). A repository of another forge runs only its own
+   * cleanup command, as the primary forge's global cleanup belongs to the primary forge's workspaces; a single-forge
+   * deployment keeps its global cleanup, and a directory no ticket names uses the global one.
+   */
   private cleanupCommand(ticket?: Ticket): string {
-    return (ticket ? this.repoCommand(ticket, 'cleanup') : undefined) ?? this.store.settings().executor.cleanup.trim()
+    const own = ticket ? this.repoCommand(ticket, 'cleanup') : undefined
+    if (ticket && this.otherForge(ticket)) return own ?? ''
+    return own ?? this.store.settings().executor.cleanup.trim()
+  }
+  /** Whether `ticket` works in a repository of a forge other than the deployment's primary forge. */
+  private otherForge(ticket: Ticket): boolean {
+    if (!this.setup.configured()) return false
+    const repo = this.setup.deployment.repos.find(item => item.id === ticketRepoId(ticket))
+    return !!repo && repo.forge !== this.machine.forge
   }
   /** The non-empty prepare or cleanup command `ticket`'s repository overrides, if any. */
   private repoCommand(ticket: Ticket, kind: 'prepare' | 'cleanup'): string | undefined {
@@ -250,10 +288,19 @@ export class Runtime extends Service implements SourceHost {
     const command = (kind === 'prepare' ? repo?.prepare : repo?.cleanup)?.trim()
     return command || undefined
   }
+  /** The forge of `kind`: the primary forge's instance for the primary, else the registered forge (`forgeOf`). */
+  forgeFor(kind: ForgeKind): Forge {
+    return kind === this.machine.forge ? this.setup.forge : forgeOf(kind)
+  }
+  /** The forge whose review rules, end notices and tools govern `ticket`: its repository's forge. */
+  private forgeForTicket(ticket: Ticket): Forge {
+    return this.forgeFor(ticketForge(this.setup.deployment, ticket, this.machine.forge))
+  }
   /**
    * A requirement group ended: merge every ticket's review end notices into one notice per channel, and relay the
    * `group_ended` payload to the main Session so it sends the group's one result. Each group ticket's own end notice was
-   * suppressed, so chat channels hear once per channel while single-ticket notifications stay as they were.
+   * suppressed, so chat channels hear once per channel while single-ticket notifications stay as they were. Each ticket's
+   * notice comes from its own repository's forge, and a group may span forges (a GitLab repository and a Gerrit one).
    */
   private groupEnded(groupId: string, outcome: GroupOutcome): void {
     const group = this.store.groups.get(groupId)
@@ -264,7 +311,7 @@ export class Runtime extends Service implements SourceHost {
     const merged = new Map<string, { channel: ChannelRef; texts: string[] }>()
     for (const ticket of tickets) {
       const request = this.store.triggers.get(ticket.origin.triggerId)?.text ?? ''
-      for (const message of this.setup.forge.review.endNotices(ticket, request, this.setup.deployment)) {
+      for (const message of this.forgeForTicket(ticket).review.endNotices(ticket, request, this.setup.deployment)) {
         const channelKey = JSON.stringify(message.channel)
         const entry = merged.get(channelKey) ?? { channel: message.channel, texts: [] }
         if (!entry.texts.includes(message.text)) entry.texts.push(message.text)

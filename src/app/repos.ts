@@ -3,7 +3,8 @@
  * assessments, and the normalization of the repositories an accept declares into the tickets or requirement group it creates.
  */
 import type { RepoAccount, Deployment } from '../deployment.ts'
-import type { RepoTarget, Trigger } from '../core/index.ts'
+import type { ForgeKind } from '../forge/types.ts'
+import { ticketRepoId, type RepoTarget, type Ticket, type Trigger } from '../core/index.ts'
 
 /** One repository as an assessment and the main Session read it. */
 export interface RepositoryOption {
@@ -12,8 +13,8 @@ export interface RepositoryOption {
   project: string
   description?: string
   /**
-   * Whether this is the deployment's primary repository, `main` only, which hosts the deployment's Source account. This is
-   * the catalog's notion of primary; a group's `repositories[].primary` instead names its primary ticket (the first one).
+   * Whether this is the deployment's primary repository, `main` only, the primary forge's primary repository. This is the
+   * catalog's notion of primary; a group's `repositories[].primary` instead names its primary ticket (the first one).
    */
   primary: boolean
   default_branch?: string
@@ -22,14 +23,32 @@ export interface RepositoryOption {
 /** One repository a routing item or assessment declared, with the role it plays in the request. */
 export interface RequestedRepo { repo_id: string; role?: 'change' | 'context' | undefined }
 
+/** The forge of repository `repoId` in `deployment`: the catalog's, else `main`'s account forge, else `fallback`. */
+export function forgeOfRepo(deployment: Pick<Deployment, 'repos'> & Partial<Pick<Deployment, 'account'>>, repoId: string,
+  fallback: ForgeKind = 'github'): ForgeKind {
+  const found = deployment.repos?.find(repo => repo.id === repoId)
+  if (found) return found.forge
+  if (repoId === 'main' && deployment.account) return deployment.account.kind
+  return fallback
+}
 /**
- * The repository a Trigger is bound to. A GitHub Trigger belongs to the deployment's `main` repository; a GitLab Trigger
- * names its companion repository (`meta.repoId`, or its reply address's `repo`) and otherwise belongs to `main`. Feishu and
+ * The forge of the repository a ticket works in: its repository's forge when the catalog names it, else `main`'s account
+ * forge, else `fallback` (legacy records and minimal test hosts).
+ */
+export function ticketForge(deployment: Pick<Deployment, 'repos'> & Partial<Pick<Deployment, 'account'>>, ticket: Pick<Ticket, 'execution'>,
+  fallback: ForgeKind = 'github'): ForgeKind {
+  return forgeOfRepo(deployment, ticketRepoId(ticket), fallback)
+}
+
+/**
+ * The repository a Trigger is bound to. A GitHub Trigger belongs to the deployment's `main` repository; a GitLab or Gerrit
+ * Trigger names its companion repository (`meta.repoId`, or its reply address's `repo`) and otherwise belongs to `main`. A
+ * secondary Gerrit connection's primary repository has its own id (`gerrit`), which its Triggers' meta names. Feishu and
  * Meego Triggers are bound to no repository: their requests choose repositories freely.
  */
 export function sourceRepoOf(trigger: Pick<Trigger, 'source' | 'meta' | 'channel'>): string | undefined {
   if (trigger.source === 'github') return 'main'
-  if (trigger.source === 'gitlab') {
+  if (trigger.source === 'gitlab' || trigger.source === 'gerrit') {
     if (typeof trigger.meta.repoId === 'string' && trigger.meta.repoId) return trigger.meta.repoId
     const address = trigger.channel?.address['repo']
     return typeof address === 'string' && address ? address : 'main'

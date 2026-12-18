@@ -7,7 +7,7 @@ import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node
 import { realpathSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import type { Deployment } from '../deployment.ts'
+import { activeForges, type Deployment } from '../deployment.ts'
 import type { ForgeEnvironment, Shim } from '../forge/types.ts'
 import { SetupError } from '../setup.ts'
 import { CliError } from './commands.ts'
@@ -140,13 +140,20 @@ function meegleShim(cli: string, profile: string, run: (program: string) => stri
 /**
  * Atomically writes worker CLI shims and the isolated git configuration file into the state directory, refusing to overwrite foreign files.
  * Each shim strips the shim directory from PATH before exec so wrapper scripts resolving `gh`, `glab` or `lark-cli` by name reach the real binary.
- * The deployment's forge (`account.kind`) contributes its own shims, its git credential lines, the hint a blocked command prints
- * and any git hooks (`ForgeEnvironment.hooks`), which the agent's git configuration then names in `core.hooksPath`.
+ * Every active forge contributes its own shims, git credential lines, the hint a blocked command prints and any git hooks
+ * (`ForgeEnvironment.hooks`), which the agent's git configuration then names in `core.hooksPath`; duplicate shim names keep the first.
  * With the Meego Source's meegle (`deployment.meego`), workers get a read-only `meegle` too, which the blocked commands cannot block.
  */
-export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'feishu' | 'meego'>, blockedCommands: readonly string[],
-  forge?: ForgeEnvironment): Promise<void> {
-  forge ??= (await import('../forge/index.ts')).forgeOf(deployment.account.kind).environment
+type EnvironmentDeployment = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'gerrit' | 'forges' | 'connections' | 'feishu' | 'meego'>
+/** The per-forge worker environments of a deployment: the explicit one(s), else all active forges (primary first). */
+export async function forgeEnvironments(deployment: EnvironmentDeployment, forge?: ForgeEnvironment | readonly ForgeEnvironment[]): Promise<ForgeEnvironment[]> {
+  if (forge) return Array.isArray(forge) ? [...forge] : [forge as ForgeEnvironment]
+  const { forgeOf } = await import('../forge/index.ts')
+  return activeForges(deployment).map(kind => forgeOf(kind).environment)
+}
+export async function writeEnvironment(deployment: EnvironmentDeployment, blockedCommands: readonly string[],
+  forge?: ForgeEnvironment | readonly ForgeEnvironment[]): Promise<void> {
+  const envs = await forgeEnvironments(deployment, forge)
   const { stateDir, feishu, meego } = deployment
   const dir = workerBin(stateDir)
   await mkdir(dir, { recursive: true })
@@ -167,23 +174,24 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
   ].join('\n')
   const run = (program: string): string => `${withoutShims}\nexec ${shellQuote(program)} "$@"`
   const fail = (message: string): string => `echo ${shellQuote(message)} >&2\nexit 1`
-  const shims = forge.shims(deployment, run, fail)
+  const allShims = envs.flatMap(env => env.shims(deployment, run, fail))
+  const shims = allShims.filter((item, index) => allShims.findIndex(other => other.name === item.name) === index)
   for (const { name, body } of shims.slice(0, 1)) await shim(name, body)
   await shim('lark-cli', feishu ? run(feishu.cli) : fail('lark-cli is unavailable: this installation has no Feishu bot.'))
   for (const { name, body } of shims.slice(1)) await shim(name, body)
   if (meego) await shim('meegle', meegleShim(meego.cli, meego.profile, run))
-  const needed = [...workerCommands(forge), ...meego ? ['meegle'] : []]
+  const needed = [...new Set([...envs.flatMap(env => env.commands), ...BASE_COMMANDS, ...meego ? ['meegle'] : []])]
   for (const name of new Set(blockedCommands.filter(name => !needed.includes(name)))) {
-    await shim(name, fail(`${name} is blocked in this installation; ${forge.blockedHint(deployment)}.`))
+    await shim(name, fail(`${name} is blocked in this installation; ${envs[0]?.blockedHint(deployment) ?? 'use the tools of this installation'}.`))
   }
   for (const name of before) if (!kept.has(name)) await unlink(join(dir, name))
-  const hooks = await writeHooks(workerHooks(stateDir), forge.hooks?.(deployment) ?? [])
+  const hooks = await writeHooks(workerHooks(stateDir), envs.flatMap(env => env.hooks?.(deployment) ?? []))
   await own(workerGitConfig(stateDir), [
     MARKER,
     // Make git refuse to commit without an explicit identity set by the worker instead of guessing from the operator's OS user.
     '[user]', '\tuseConfigOnly = true',
     '[credential]', '\thelper =',
-    ...forge.gitConfig(deployment),
+    ...envs.flatMap(env => env.gitConfig(deployment)),
     ...hooks ? ['[core]', `\thooksPath = ${gitQuote(hooks)}`] : [],
     // Include Git LFS filters because the operator's global gitconfig (which usually holds them) is ignored.
     '[filter "lfs"]', '\tclean = git-lfs clean -- %f', '\tsmudge = git-lfs smudge -- %f', '\tprocess = git-lfs filter-process', '\trequired = true',
@@ -248,11 +256,10 @@ export async function runAsWorker(subprocess: SubprocessRuntime, argv: string[],
   throw new CliError(read(handle.collected.stderr).trim() || `${argv.join(' ')} ${ended}`, undefined, exitCode ?? undefined)
 }
 
-/** Verifies that worker git invocations resolve the deployment's forge credential helper. */
-export async function verifyEnvironment(deployment: Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab'>, subprocess: SubprocessRuntime, signal: AbortSignal,
-  forge?: ForgeEnvironment): Promise<void> {
-  forge ??= (await import('../forge/index.ts')).forgeOf(deployment.account.kind).environment
-  await forge.verify(deployment, subprocess, signal)
+/** Verifies that worker git invocations resolve each active forge's credential configuration. */
+export async function verifyEnvironment(deployment: EnvironmentDeployment, subprocess: SubprocessRuntime, signal: AbortSignal,
+  forge?: ForgeEnvironment | readonly ForgeEnvironment[]): Promise<void> {
+  for (const env of await forgeEnvironments(deployment, forge)) await env.verify(deployment, subprocess, signal)
 }
 
 /**

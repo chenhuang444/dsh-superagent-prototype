@@ -1,6 +1,6 @@
 /** Default deployment and machine fixtures for tests. */
 import type { Volatile } from '@deepseek-ai/cordis'
-import type { Deployment, GitlabAccount, Machine, RepoAccount } from '../../src/deployment.ts'
+import type { Deployment, GerritAccount, GitlabAccount, Machine, RepoAccount } from '../../src/deployment.ts'
 
 /** Mutable Volatile reference for simulating live configuration updates. */
 export const reference = <T>(value: T): Volatile<T> & { set(next: T): void } => {
@@ -44,6 +44,51 @@ export const testGitlabDeployment = (overrides: Partial<Deployment> & { gitlab?:
   return {
     ...base, forge: 'gitlab', repository, repos, gitlab,
     account: { kind: 'gitlab', login: gitlab.login, email: gitlab.email, repository, web: gitlab.url },
+    ...overrides,
+  }
+}
+/** A Gerrit repository account for fixtures: primary `main` (or `gerrit` on a mixed deployment), companions configurable. */
+export const testGerritRepo = (id: string, project: string, overrides: Partial<RepoAccount> = {}): RepoAccount =>
+  ({ id, forge: 'gerrit', source: 'gerrit', connection: 'gerrit', project, defaultBranch: 'main', web: 'https://gerrit.example.com', ...overrides })
+/** The agent's account on `https://gerrit.example.com`, with primary project `infra/widgets`. */
+export const testGerrit = (overrides: Partial<GerritAccount> = {}): GerritAccount => ({
+  url: 'https://gerrit.example.com', host: 'gerrit.example.com', web: 'https://gerrit.example.com', project: 'infra/widgets',
+  login: 'agent-bot', accountId: 1000001, email: 'agent-bot@example.com', emails: ['agent-bot@example.com'],
+  identity: 'dedicated', trigger: 'agent', credentialFile: '/tmp/gerrit.netrc', serviceUser: true, ...overrides,
+})
+/** A Gerrit-only deployment: primary repo `main` (`infra/widgets`), optional companions. */
+export const testGerritDeployment = (overrides: Partial<Deployment> & { gerrit?: GerritAccount } = {}): Deployment => {
+  const gerrit = overrides.gerrit ?? testGerrit()
+  const { github: _github, gitlab: _gitlab, ...base } = testDeployment()
+  const repository = overrides.repository ?? gerrit.project
+  const repos = overrides.repos ?? [testGerritRepo('main', repository)]
+  const account = { kind: 'gerrit' as const, login: gerrit.login, email: gerrit.email, repository, web: gerrit.url }
+  return {
+    ...base, forge: 'gerrit', repository, repos, gerrit, forges: ['gerrit'],
+    connections: [{ id: 'gerrit', forge: 'gerrit', source: 'gerrit', account, web: gerrit.url }], account, ...overrides,
+  }
+}
+/**
+ * A mixed deployment: GitLab is the primary forge (`main` = `acme/widgets`, companions from `gitlabRepos`), and Gerrit is an
+ * added connection whose primary repository is `gerrit` (companions from `gerritRepos`).
+ */
+export const testMixedDeployment = (overrides: Partial<Deployment> & { gitlab?: GitlabAccount; gerrit?: GerritAccount } = {}): Deployment => {
+  const gitlab = overrides.gitlab ?? testGitlab()
+  const gerrit = overrides.gerrit ?? testGerrit()
+  const repository = overrides.repository ?? 'acme/widgets'
+  const repos = overrides.repos ?? [
+    testGitlabRepo('main', repository, { projectId: gitlab.projectId }),
+    testGitlabRepo('web', 'acme/web', { projectId: 43 }),
+    testGerritRepo('gerrit', gerrit.project),
+    testGerritRepo('proto', 'infra/proto'),
+  ]
+  const account = { kind: 'gitlab' as const, login: gitlab.login, email: gitlab.email, repository, web: gitlab.url }
+  const gerritAccount = { kind: 'gerrit' as const, login: gerrit.login, email: gerrit.email, repository: gerrit.project, web: gerrit.url }
+  return {
+    ...testGitlabDeployment({ gitlab, repository, repos: repos.filter(repo => repo.forge === 'gitlab') }),
+    repos, gitlab, gerrit, forges: ['gitlab', 'gerrit'], account,
+    connections: [{ id: 'gitlab', forge: 'gitlab', source: 'gitlab', account, web: gitlab.url },
+      { id: 'gerrit', forge: 'gerrit', source: 'gerrit', account: gerritAccount, web: gerrit.url }],
     ...overrides,
   }
 }

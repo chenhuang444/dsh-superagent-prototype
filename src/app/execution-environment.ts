@@ -1,7 +1,8 @@
 /** Execution environment variables exposed to prepare commands and documented in worker Session instructions; never contains credentials. */
 import { join } from 'node:path'
 import { ticketRepoId, ticketRepoRole, type RepoRole, type Ticket, type Trigger } from '../core/index.ts'
-import { repoOf, type Deployment } from '../deployment.ts'
+import { activeForges, repoOf, type Deployment } from '../deployment.ts'
+import { FORGE_KINDS } from '../forge/types.ts'
 import type { Settings } from '../policy.ts'
 import type { Localized, VariableSpec } from '../sources/kind.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
@@ -76,8 +77,13 @@ export function environmentOf(input: { deployment: Deployment; sources: SourceRe
   const result: Variable[] = specs.filter(spec => !spec.ticket || ticket).map(spec => ({ key: spec.key, value: executor[spec.key] ?? '', description: spec.description, owner: 'executor' }))
   for (const { kind, environment, config } of sources.environments(settings)) {
     const values = environment.values({ deployment, config, ...trigger ? { trigger } : {},
-      ...ticket ? { repo: repo!, ticket: { repoId: repo!.id, role: role as RepoRole, ...group ? { groupId: group.id } : {} } } : {} })
-    for (const spec of environment.variables) result.push({ key: spec.key, value: values[spec.key] ?? '', description: spec.description, owner: kind.kind })
+      ...ticket ? { repo: repo!, ticket: { repoId: repo!.id, role: role as RepoRole, name: ticket.name,
+        ...group ? { groupId: group.id, groupName: group.name } : {} } } : {} })
+    // A forge Source's variables are that forge's: they are emitted for tickets of its own repositories, and for the
+    // deployment-wide environment only for the primary forge, so GitLab values never leak into a Gerrit ticket or the reverse.
+    const forgeKind = (FORGE_KINDS as readonly string[]).includes(kind.kind)
+    const visible = !forgeKind || (ticket ? repo?.forge === kind.kind : activeForges(deployment)[0] === kind.kind)
+    for (const spec of environment.variables) result.push({ key: spec.key, value: visible ? values[spec.key] ?? '' : '', description: spec.description, owner: kind.kind })
   }
   return result
 }

@@ -23,7 +23,7 @@ export const Config = s.object({
   admissionContextTimeoutMs: s.number().min(LIMITS.admissionContextTimeoutMs.min).max(LIMITS.admissionContextTimeoutMs.max).step(1)
     .default(15000).description('Time limit of one context read during an assessment, in milliseconds.').volatile(),
   forge: s.union(FORGE_KINDS).default('github')
-    .description('The code host of this deployment: github or gitlab. Its Source plugin must be enabled; changing it remounts the plugin.'),
+    .description('The primary code host of this deployment: github, gitlab or gerrit. Its Source plugin must be enabled; with gitlab or github, an enabled and configured Gerrit Source is added as a second connection. Changing it remounts the plugin.'),
 })
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
@@ -31,7 +31,7 @@ export interface Machine {
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
-  /** The deployment's one code host. */
+  /** The deployment's primary code host. */
   forge: ForgeKind
 }
 const MOVED: Record<string, string> = {
@@ -90,9 +90,36 @@ export const GitlabAccountsSchema = z.object({
  * `personal`, the operator's own account, whose notes the agent tells apart from the operator's by a marker it adds.
  */
 export type GitlabIdentityKind = z.infer<typeof GitlabAccountsSchema>['identity']
+/**
+ * A companion repository of the Gerrit Source's `repos` list: its stable routing id, the Gerrit project, what it holds for
+ * assessments choosing repositories, and optional prepare/cleanup commands that override the global ones.
+ */
+export const GerritRepoConfigSchema = z.object({
+  id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a lowercase id of letters, digits and -, starting with a letter'),
+  project: z.string().trim().regex(/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/, 'project name, optionally group/name'),
+  description: z.string().trim().max(LIMITS.repoDescription).optional(),
+  prepare: z.string().max(LIMITS.prepareCommand).optional(),
+  cleanup: z.string().max(LIMITS.prepareCommand).optional(),
+})
+export type GerritRepoConfig = z.infer<typeof GerritRepoConfigSchema>
+/**
+ * The Gerrit Source's configuration that setup reads: the server's address (`https://host[:port]`, no path), the primary
+ * project, the netrc credential file, an optional CA file, who acts (a service account or the operator), and companion projects.
+ */
+export const GerritAccountsSchema = z.object({
+  url: z.string().trim().regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?)?$/, 'https://host[:port], without a path or trailing slash').default(''),
+  project: z.string().trim().regex(/^([A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*)?$/, 'project name, optionally group/name').default(''),
+  credential: z.string().trim().default(''),
+  ca: z.string().trim().default(''),
+  identity: z.enum(['dedicated', 'personal']).default('dedicated'),
+  trigger: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, 'a word of letters, digits, _ and -').default('agent'),
+  repos: z.array(GerritRepoConfigSchema).max(LIMITS.repos).default([]),
+})
+export type GerritIdentityKind = z.infer<typeof GerritAccountsSchema>['identity']
 /** Source configuration keys that setup reads, by Source; a change to one of the forge's or Feishu's restarts dsh-superagent. */
 const ACCOUNT_FIELDS: Readonly<Record<string, readonly string[]>> = { github: Object.keys(GithubAccountsSchema.shape),
-  gitlab: Object.keys(GitlabAccountsSchema.shape), feishu: Object.keys(FeishuBotSchema.shape), meego: Object.keys(MeegoCliSchema.shape) }
+  gitlab: Object.keys(GitlabAccountsSchema.shape), gerrit: Object.keys(GerritAccountsSchema.shape),
+  feishu: Object.keys(FeishuBotSchema.shape), meego: Object.keys(MeegoCliSchema.shape) }
 /** The Source configuration keys setup reads under `forge`: the forge's Source's, Feishu's and Meego's; another forge's Source has none. */
 export const setupFields = (forge: ForgeKind): Readonly<Record<string, readonly string[]>> =>
   ({ [forge]: ACCOUNT_FIELDS[forge]!, feishu: ACCOUNT_FIELDS.feishu!, meego: ACCOUNT_FIELDS.meego! })
@@ -100,22 +127,36 @@ export const setupFields = (forge: ForgeKind): Readonly<Record<string, readonly 
 export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = setupFields('github')
 
 export interface Deployment extends Machine {
-  /** The agent's account on the deployment's forge (`Machine.forge`). */
+  /** The primary forge's account (the deployment's `Machine.forge`). */
   account: ForgeAccount
-  /** The repository or project the forge works on; the same as `account.repository`. */
+  /** The primary repository or project; the same as `account.repository`. */
   repository: string
   /**
    * Every repository this deployment works on, the primary `main` first; a GitHub deployment has only `main`. The primary
    * repository is also `repository` and `account.repository`, which existing callers keep reading.
    */
   repos: RepoAccount[]
-  /** The GitHub CLI and account, present only when the forge is GitHub. */
+  /** The active code-host connections, the primary forge first; v1 has at most one per forge. */
+  connections?: ForgeConnection[]
+  /** The active forges, the primary first; absent on legacy records and derived from the accounts present. */
+  forges?: ForgeKind[]
+  /** The GitHub CLI and account, present only when this deployment has a GitHub connection. */
   github?: GithubAccount
-  /** The GitLab server, project and account, present only when the forge is GitLab. */
+  /** The GitLab server, project and account, present only when this deployment has a GitLab connection. */
   gitlab?: GitlabAccount
+  /** The Gerrit server, projects and account, present only when this deployment has a Gerrit connection. */
+  gerrit?: GerritAccount
   feishu?: FeishuBot
   /** The Feishu Project `meegle` and the profile the host signs in with, present when the Meego Source names one that exists. */
   meego?: MeegoCli
+}
+/** One active code-host connection of a deployment: its stable id (the forge kind in v1), forge, Source, account and web address. */
+export interface ForgeConnection {
+  id: string
+  forge: ForgeKind
+  source: string
+  account: ForgeAccount
+  web: string
 }
 /**
  * One repository of a deployment's catalog: how generic code addresses it (`id`), which forge and Source poll it, its
@@ -128,6 +169,8 @@ export interface RepoAccount {
   forge: ForgeKind
   /** The Source instance that polls the repository. */
   source: string
+  /** The connection this repository belongs to; the forge kind in v1, absent on legacy records. */
+  connection?: string
   /** Canonical project path (`group/name` on GitLab, `owner/name` on GitHub). */
   project: string
   /** The numeric id GitLab's API paths address the project by. */
@@ -194,6 +237,46 @@ export function gitlabOf(deployment: Pick<Deployment, 'gitlab'>): GitlabAccount 
   if (!deployment.gitlab) throw new Error('This deployment\'s code host is not GitLab')
   return deployment.gitlab
 }
+/** The deployment's Gerrit account; the Gerrit Source and forge run only when the deployment has a Gerrit connection. @throws otherwise */
+export function gerritOf(deployment: Pick<Deployment, 'gerrit'>): GerritAccount {
+  if (!deployment.gerrit) throw new Error('This deployment has no Gerrit connection')
+  return deployment.gerrit
+}
+/**
+ * The active forges of a deployment, primary first. Legacy records without `forges` derive them from the accounts present;
+ * resolved deployments carry `forges` explicitly.
+ */
+export function activeForges(deployment: Pick<Deployment, 'account' | 'forges' | 'github' | 'gitlab' | 'gerrit'>): ForgeKind[] {
+  if (deployment.forges?.length) return [...new Set(deployment.forges)]
+  const primary = deployment.account?.kind ?? (deployment.gitlab ? 'gitlab' : deployment.gerrit ? 'gerrit' : 'github')
+  const found: ForgeKind[] = [primary]
+  for (const kind of ['github', 'gitlab', 'gerrit'] as const) {
+    if (kind !== primary && (kind === 'github' ? deployment.github : kind === 'gitlab' ? deployment.gitlab : deployment.gerrit)) found.push(kind)
+  }
+  return found
+}
+/** The account of `forge` on this deployment, from `connections` or the per-forge fields of a legacy record. @throws when absent */
+export function accountOf(deployment: Pick<Deployment, 'account' | 'connections' | 'github' | 'gitlab' | 'gerrit'>, forge: ForgeKind): ForgeAccount {
+  const connection = deployment.connections?.find(item => item.forge === forge)
+  if (connection) return connection.account
+  if (forge === 'github' && deployment.github) return { kind: 'github', login: deployment.github.login, email: deployment.github.noreply, repository: deployment.account?.repository ?? '', web: 'https://github.com' }
+  if (forge === 'gitlab' && deployment.gitlab) return { kind: 'gitlab', login: deployment.gitlab.login, email: deployment.gitlab.email, repository: deployment.account?.kind === 'gitlab' ? deployment.account.repository : '', web: deployment.gitlab.url }
+  if (forge === 'gerrit' && deployment.gerrit) return { kind: 'gerrit', login: deployment.gerrit.login, email: deployment.gerrit.email, repository: deployment.gerrit.project, web: deployment.gerrit.url }
+  if (deployment.account?.kind === forge) return deployment.account
+  throw new Error(`This deployment has no ${forge} account`)
+}
+/** The connections of a deployment, primary first; legacy records derive them from `account` and the per-forge fields. */
+export function connectionsOf(deployment: Pick<Deployment, 'account' | 'connections' | 'forges' | 'github' | 'gitlab' | 'gerrit'>): ForgeConnection[] {
+  if (deployment.connections?.length) return deployment.connections
+  return activeForges(deployment).map(forge => {
+    const account = accountOf(deployment, forge)
+    return { id: forge, forge, source: forge, account, web: account.web }
+  })
+}
+/** The connection of `forge`, or undefined when the deployment has none. */
+export function connectionOf(deployment: Pick<Deployment, 'account' | 'connections' | 'forges' | 'github' | 'gitlab' | 'gerrit'>, forge: ForgeKind): ForgeConnection | undefined {
+  return connectionsOf(deployment).find(item => item.forge === forge)
+}
 /** The GitLab server, the agent's `glab` and account, and the project's numeric id. */
 export interface GitlabAccount {
   /** Absolute path of the agent's glab (usually a wrapper that sets `GLAB_CONFIG_DIR`). */
@@ -228,6 +311,35 @@ export interface GitlabAccount {
   tokenUnchecked?: boolean
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
+/** The Gerrit server, primary project, account and credential file. The host makes every Gerrit call; workers get no Gerrit credential. */
+export interface GerritAccount {
+  /** `https://host[:port]`, as configured. */
+  url: string
+  /** `new URL(url).host`. */
+  host: string
+  /** The server's web address, `https://host[:port]`, the same as `url`. */
+  web: string
+  /** The primary project's canonical name. */
+  project: string
+  /** The agent's Gerrit username, which HTTP BasicAuth uses. */
+  login: string
+  /** The agent's numeric Gerrit account id, which own-message filtering and mentions use. */
+  accountId: number
+  /** The preferred/commit email registered on the account. */
+  email: string
+  /** Every email registered on the account, which commits may use. */
+  emails: string[]
+  /** Whose account the credential is: a service account (`dedicated`) or the operator (`personal`). */
+  identity: GerritIdentityKind
+  /** With `personal`: the word that, followed by a colon at the start of a line, addresses the agent. */
+  trigger: string
+  /** Absolute path of the netrc credential file; read on every request, never copied to worker config. */
+  credentialFile: string
+  /** Optional absolute path of the CA certificate file for the server's TLS certificate. */
+  caFile?: string
+  /** True when the account is in Gerrit's built-in Service Users group. */
+  serviceUser: boolean
+}
 
 /** Resolve a command name or absolute path to an executable file, ignoring the worker shim directory. */
 export function executable(name: string, path: string, exclude?: string): string {
@@ -276,9 +388,10 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
   const noreply = `${agent.id}+${agent.login}@users.noreply.github.com`
   const web = 'https://github.com'
-  return { ...machine, repository, repos: [{ id: 'main', forge: 'github', source: 'github', project: repository, web }],
-    github: { cli, login: agent.login, noreply },
-    account: { kind: 'github', login: agent.login, email: noreply, repository, web } }
+  const account: ForgeAccount = { kind: 'github', login: agent.login, email: noreply, repository, web }
+  return { ...machine, repository, forges: ['github'], connections: [{ id: 'github', forge: 'github', source: 'github', account, web }],
+    repos: [{ id: 'main', forge: 'github', source: 'github', connection: 'github', project: repository, web }],
+    github: { cli, login: agent.login, noreply }, account }
 }
 
 /** GitLab's Developer role, the lowest that may push branches. */
@@ -303,7 +416,7 @@ const pathKey = (project: string): string => project.toLowerCase()
  */
 function gitlabRepo(id: string, project: string, access: GitlabProjectInfo, web: string, extra: GitlabRepoConfig = { id, project }): RepoAccount {
   const description = extra.description?.trim(), prepare = extra.prepare, cleanup = extra.cleanup
-  return { id, forge: 'gitlab', source: 'gitlab', project, projectId: access.id, ...access.default_branch ? { defaultBranch: access.default_branch } : {}, web,
+  return { id, forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project, projectId: access.id, ...access.default_branch ? { defaultBranch: access.default_branch } : {}, web,
     ...description ? { description } : {}, ...prepare?.trim() ? { prepare } : {}, ...cleanup?.trim() ? { cleanup } : {} }
 }
 type GitlabProjectInfo = z.infer<typeof GitlabProject>
@@ -384,7 +497,9 @@ export async function resolveGitlab(machine: Machine, gitlab: unknown, probe: Pr
     ? { ...common, identity: 'personal', ...await resolveWorker(machine, accounts.workerCli, call, cli, { id: agent.id, login }, host, path) }
     : { ...common, identity: 'dedicated', ...await dedicatedExpiry(api) }
   const repos = [gitlabRepo('main', repository, access, url), ...extras]
-  return { ...machine, repository, repos, gitlab: resolved, account: { kind: 'gitlab', login, email, repository, web: url } }
+  const account: ForgeAccount = { kind: 'gitlab', login, email, repository, web: url }
+  return { ...machine, repository, forges: ['gitlab'], connections: [{ id: 'gitlab', forge: 'gitlab', source: 'gitlab', account, web: url }],
+    repos, gitlab: resolved, account }
 }
 /**
  * The day a dedicated account's token expires, which the panel warns about ahead of time; nothing when GitLab cannot report

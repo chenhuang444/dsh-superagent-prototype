@@ -25,7 +25,9 @@ function policyOf(sources: SourceRegistry, id: string, health: HealthMap) {
 export function settingsView(store: Store, sources: SourceRegistry, health: HealthMap, setup: SetupState, stateDir: string, forge: ForgeKind = 'github',
   tools: ToolOptions = { available: [], base: { eval: [], executor: [] } }) {
   const settings = store.settings()
-  const restarts = setupFields(forge)
+  // A mixed deployment's added Gerrit connection is setup-read too, so editing its Source restarts the plugin like the
+  // primary forge's fields; a single-forge deployment keeps its forge's fields and Feishu/Meego.
+  const restarts = { ...setupFields(forge), ...(setup.deployment?.gerrit && forge !== 'gerrit' ? setupFields('gerrit') : {}) }
   const block = <V>(name: 'policy' | 'eval' | 'executor', value: V) => ({ value, revision: store.blockRevision(name) })
   return {
     policyVersion: policyVersion(settings),

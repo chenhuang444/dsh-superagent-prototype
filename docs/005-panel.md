@@ -21,7 +21,7 @@ The tabs follow the workflow: **Overview**, **Source**, **Trigger**, **Eval**, *
 | Trigger | Threads filtered by Subscribed, Evaluating, New Triggers in 24 h, or All Threads. Each Thread shows its Triggers newest first, Decisions and Subscriptions |
 | Eval | Decisions with their reason and matched rules, filtered by Accept and reopen, Stopped, Ignored, Matched but held, Unavailable or All |
 | Execution | Executor state, Pause processing, and Tickets filtered by Open, Pending, Working, Waiting for a Trigger or Ended. Ticket details show actions, authorization, waiting Inputs, Subscriptions and Assignments |
-| Settings | Sources, Eval, Execution, Prompts and Deployment. Each group includes its save history |
+| Settings | Sources, Eval, Execution, Prompts and Deployment. Each group includes its save history. The Deployment page also lists every active code-host connection with its forge, repository, account and identity |
 
 ### Reading individual records
 
@@ -29,13 +29,13 @@ A dropped message links to its Ticket, or to its Thread when it has no Ticket. T
 
 A human follow-up still owned by an Executor is marked **Delivered to Ticket**, without an Eval. The Thread also shows hand-back reasons and context-only Subscriptions. **Evaluate again** can send that follow-up to Eval, or retry a Trigger with no effective judgement: one filtered by its Source, an unavailable Eval, or a delivered message with neither a non-stop Decision nor an Executor acknowledgement.
 
-Ticket details show the originating Trigger, Decision and reason, scope and Policy version. Assignments and secondary details are folded below the immediate actions. **Retry** is available for failed Input delivery or a Ticket waiting for a person after a blocked or failed Report. Ended Tickets show outcomes such as **Pull request merged** or **Stopped by a person**.
+Ticket details show the originating Trigger, Decision and reason, scope and Policy version. Assignments and secondary details are folded below the immediate actions. **Retry** is available for failed Input delivery or a Ticket waiting for a person after a blocked or failed Report. Ended Tickets show outcomes such as **Pull request merged** or **Stopped by a person** (the panel's outcome labels say "Pull request" for GitHub, GitLab and Gerrit reviews alike; a Gerrit change merges when a person submits it and closes when a person abandons it). A channel link to a Gerrit change opens the change page. A Ticket whose review is a Gerrit change carries `change_number` wherever GitHub and GitLab cards carry `pr_number` or `mr_number`.
 
-A Ticket outside the deployment's primary repository, or in a requirement group, carries a repository and role tag on its row, such as `web · Change` or `proto · Reference only`, and the group's primary Ticket is marked **Primary ticket**. Its page has a **Requirement group** section that lists every member with its repository, role, state and **Primary ticket** marker, and links each peer to its own Ticket; the identifiers fold shows the repository and group ids as well.
+A Ticket outside the deployment's primary repository, or in a requirement group, carries a repository and role tag on its row, such as `web · Change` or `proto · Reference only`, and the group's primary Ticket is marked **Primary ticket**. Its page has a **Requirement group** section that lists every member with its repository, role, state and **Primary ticket** marker, and links each peer to its own Ticket; the identifiers fold shows the repository and group ids as well. On a deployment with more than one code host, a requirement group may list both GitLab merge requests and Gerrit changes, each named as its forge names it.
 
 ## Settings groups
 
-- **Sources:** one card per Source with its switch, fields and verified account facts. GitHub also offers receive-all switches for new Issues, pull requests, comments and default-branch CI. GitLab also takes companion repositories beyond the primary project, edited as labeled cards with a short hint under each field (id, project, description, prepare command, cleanup command); long text and commands wrap in full-width boxes, and a saved repository id is read-only. Polling and read limits are under Advanced.
+- **Sources:** one card per Source with its switch, fields and verified account facts. GitHub also offers receive-all switches for new Issues, pull requests, comments and default-branch CI. GitLab also takes companion repositories beyond the primary project, edited as labeled cards with a short hint under each field (id, project, description, prepare command, cleanup command); long text and commands wrap in full-width boxes, and a saved repository id is read-only. Gerrit's card takes the address, primary project, credential file, optional CA file, identity (`dedicated` or `personal`), trigger word, companion projects (at most 10), polling interval and failure threshold; its facts warn when a `dedicated` account is not a service user or when `personal` uses your full account. Polling and read limits are under Advanced.
 - **Eval:** the Policy version and rules, followed by **On each Source** and the Eval settings. Each Source tab contains its allowed list, membership sync, admission table and bot list. Sync runs at startup and on **Sync now**. The admission table distinguishes receiving scope, sender membership and whether the message addresses the agent. Eval settings select the accept mode, timeout and assessment model.
 - **Execution:** worker model, concurrency, directory root, prepare command, cleanup command, retention days and blocked commands. Clicking an available variable inserts it into the prepare or cleanup command edited last.
 - **Prompts:** **Edit** changes team sections, built-in parts and skills. **Full prompt** shows the assembled text and compares it with saved text or defaults. **History** lists versions. Edited built-in parts are marked changed and can be reset; templates list their required placeholders.
@@ -47,7 +47,7 @@ A Ticket outside the deployment's primary repository, or in a requirement group,
 
 The header search finds Triggers by text, id, Feishu message id or a stored link, such as a GitHub comment URL. A Feishu link missing from the original message becomes searchable only after the host reads it during the current process lifetime.
 
-Search also finds Threads by references such as `#12` or a GitHub URL, and Tickets by title or a matching Thread.
+Search also finds Threads by references such as `#12`, a GitHub URL, or a Gerrit change: `12345` or `#12345` names the primary Gerrit repository's change, and a change page URL `/c/<project>/+/<n>` resolves to the repository whose project path it names, when that project is in the catalog. Tickets are found by title or by a matching Thread.
 
 ## Principles
 

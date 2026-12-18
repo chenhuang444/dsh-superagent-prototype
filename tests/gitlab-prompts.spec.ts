@@ -73,6 +73,24 @@ it('gives GitLab Sessions prompts and skills that name no GitHub workflow', () =
   expect(composeSkill(config, 'github')).toBe('')
 })
 
+it('selects per-forge texts and skill for a worker in a mixed deployment, keeping the team\'s edited sections', () => {
+  useForgeTexts('gitlab')
+  const config = defaultPrompts()
+  // The stored team sections hold GitLab's default text; a Gerrit repository's worker gets Gerrit's defaults instead.
+  expect(forgeTexts('gerrit').teamDefaults.delivery).not.toBe(forgeTexts('gitlab').teamDefaults.delivery)
+  const gerrit = composePrompt(config, 'worker', undefined, undefined, 'gerrit')
+  expect(gerrit).toContain('gerrit_upload')
+  expect(gerrit).not.toContain('mr_number')
+  expect(gerrit).toContain(forgeTexts('gerrit').teamDefaults.delivery)
+  // A section the team edited stays as written for both forges.
+  const edited = { ...config, delivery: 'Ship it our way.' }
+  for (const forge of ['gitlab', 'gerrit'] as const) expect(composePrompt(edited, 'worker', undefined, undefined, forge)).toContain('Ship it our way.')
+  // The GitLab primary's worker and skill keep GitLab's texts.
+  expect(composePrompt(config, 'worker', undefined, undefined, 'gitlab')).toContain('mr_number')
+  expect(composeSkill(config, 'gitlab')).toContain('mr_number')
+  expect(composeSkill(config, 'gerrit', 'gerrit')).toContain('gerrit_upload')
+})
+
 it('tells GitLab Sessions how to choose repositories and work in a requirement group', () => {
   useForgeTexts('gitlab')
   const parts = builtInParts('gitlab')
