@@ -268,6 +268,21 @@ it('sets the Feishu admission table per receiving scope, offering only the cells
   expect(server.settings.policy.sources.feishu!.admission).toEqual({ oc_team: { unlistedAddressed: 'explicit' } })
 })
 
+it('offers all three admission cells for other chats while the Feishu card receives every message there', async () => {
+  server.settings = { ...server.settings, sources: { ...server.settings.sources, feishu: { enabled: true, config: { cli: 'lark-bot',
+    chats: [{ chatId: 'oc_team', listen: 'all' }], directMessages: true, otherChats: 'all' } } } }
+  await mount()
+  await click(tab(zh['tab.settings']))
+  await click(find(zh['term.eval'], '.dt-settings-link'))
+  const rows = all('.dt-admission tbody tr').map(row => [row.querySelector('.dt-admission-scope')!.firstChild?.textContent,
+    row.querySelector('.dt-admission-scope small')?.textContent, row.querySelectorAll('select').length])
+  expect(rows).toEqual([['团队群', '全部消息', 3], ['其他群', '全部消息', 3], ['私聊', '接收', 1]])
+  expect(field<HTMLSelectElement>('其他群 · 名单外 · 未 @').value).toBe('ignore')
+  await type(field<HTMLSelectElement>('其他群 · 名单外 · 未 @'), 'inferred')
+  await click(zh.save)
+  expect(server.settings.policy.sources.feishu!.admission).toEqual({ other: { unlistedUnaddressed: 'inferred' } })
+})
+
 it('lists each Source\'s bots next to its people and saves them, and sets the GitHub admission table by its receiving scopes', async () => {
   await mount()
   await click(tab(zh['tab.settings']))

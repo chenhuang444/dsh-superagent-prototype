@@ -52,7 +52,7 @@ Ask in this order, one per message, following the flow of work in [docs/001-doma
    - **the operator's own account (`personal`):** only when the instance cannot have a service account or the team accepts the risk. The agent uses the operator's HTTP password or auth token; what it writes starts with `[superagent]` and ends with a footer, people address it with a line starting `agent:`, and the account's whole permissions are in use. This is a guardrail, not a boundary: workers run as the operator's OS user and can read the credential file, and Gerrit's ACLs decide what the account may do.
 
    Both choices use a netrc credential file, written by the operator in the operator steps and never pasted into the chat: `machine <host> login <username> password <HTTP password or auth token>`, readable only by its owner. The host makes every Gerrit call and push with it; workers get no Gerrit credential.
-7. With Feishu: **which chats,** by name? The agent looks up their ids after the bot is configured.
+7. With Feishu: **which chats,** by name? The agent looks up their ids after the bot is configured. Also ask whether the bot is added to other groups, such as requirement groups: if so, set **其他群** to **全部消息** (every message there, with history recovery; needs the app's permission to read all group messages) or **仅 @**, instead of the default **不接收**.
 
 **Policy: who may ask for work.**
 
@@ -81,7 +81,7 @@ Do not ask about values with a good default; list them in the plan instead:
 - an hourly check from the operator's own profile, which repairs dsh-superagent when it is not running;
 - branch prefix `agent/` on GitHub and GitLab; on Gerrit a Ticket worktree starts on a branch named after the Ticket's short name;
 - accept mode `observe`, which records proactive work without doing it, and the default rules — including **Review fixes** (`review-fix`) and **Design questions** (`design-question`), which start off — and prompt sections;
-- with Feishu: the bot reads only mentions, and direct messages are on;
+- with Feishu: the bot reads only mentions in the listed chats, other chats are not received, and direct messages are on;
 - with Feishu Project: `meegle` profile `superagent`, trigger word `agent`, a poll every minute, and the comments of at most 40 work items per round;
 - with GitHub, GitLab and Gerrit: the Sources' receive switches stay off, so only messages that address the agent become Triggers. They are GitHub's `observeIssues`, `observePulls`, `observeComments` and `observeCi`; GitLab's `observeIssues`, `observeMergeRequests`, `observeComments` and `observeCi`; and Gerrit's `observeComments`. Each starts from the moment it is switched on and does not read older comments. A Ticket whose review merged or closed resumes only on a comment that addresses the agent;
 - with Gerrit: a poll every minute, an error reported after three failed polls in a row, the host's bare mirror under `<stateDir>/gerrit-mirrors`, workers with no Gerrit credential, and a person who reviews, votes and submits or abandons every change;

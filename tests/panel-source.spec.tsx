@@ -68,6 +68,11 @@ it('renders each Source\'s settings from its kind\'s fields and saves one Source
   expect(cards.map(card => card.querySelector('.dt-row-title')?.firstChild?.textContent)).toEqual(['飞书', 'GitHub'])
   const feishu = cards[0]!
   expect(feishu.textContent).toContain('接收的群')
+  // Chats the bot joins can receive every message too, not only mentions.
+  const otherChats = feishu.querySelector('[aria-label="其他群"]')!
+  const otherChatTabs = [...otherChats.querySelectorAll<HTMLElement>('[role="tab"]')]
+  expect(otherChatTabs.map(item => item.textContent)).toEqual(['不接收', '仅 @', '全部消息'])
+  await click(otherChatTabs.find(item => item.textContent === '全部消息')!)
   await click([...feishu.querySelectorAll('button')].find(button => button.textContent === '添加')!)
   const rows = feishu.querySelectorAll('.dt-rows-item')
   // A saved chat shows its name; a row being added picks from the joined chats not yet configured.
@@ -82,7 +87,7 @@ it('renders each Source\'s settings from its kind\'s fields and saves one Source
   expect(server.requests.find(request => request.path === 'settings/source:feishu')).toMatchObject({ method: 'PUT', body: { revision: 0,
     value: { enabled: true, config: { chats: [{ chatId: 'oc_team', listen: 'mentions' }, { chatId: 'oc_other', listen: 'all' }],
       directMessages: false } } } })
-  expect(server.settings.sources.feishu!.config).toMatchObject({ directMessages: false })
+  expect(server.settings.sources.feishu!.config).toMatchObject({ directMessages: false, otherChats: 'all' })
   const github = all('.dt-card')[1]!
   await click('运行来源：GitHub')
   server.revisions['source:github'] = 5

@@ -125,6 +125,24 @@ async function chatNamesLoop(ctx: SourceContext, signal: AbortSignal): Promise<v
     await delay(60_000, undefined, { signal }).catch(() => {})
   }
 }
+/**
+ * Chats a history round recovers: configured chats, known direct chats while direct messages are on, and — when
+ * `otherChats` is `'all'` — unlisted group chats the bot has joined (from the chat labels and chats seen in events).
+ * A chat known to be direct is never recovered as a group.
+ */
+export function historyChats(config: FeishuConfig, labels: Record<string, string>, seen: Record<string, boolean>): Record<string, boolean> {
+  const chats: Record<string, boolean> = Object.fromEntries(config.chats.map(chat => [chat.chatId, false]))
+  const direct = new Set(Object.entries(seen).filter(([, isDirect]) => isDirect).map(([chatId]) => chatId))
+  if (config.directMessages) for (const chatId of direct) chats[chatId] = true
+  if (config.otherChats !== 'all') return chats
+  const taken = new Set([...config.chats.map(chat => chat.chatId), ...direct])
+  for (const chatId of [...Object.keys(labels), ...Object.keys(seen).filter(chatId => seen[chatId] === false)]) {
+    if (taken.has(chatId)) continue
+    taken.add(chatId)
+    chats[chatId] = false
+  }
+  return chats
+}
 async function backfillLoop(ctx: SourceContext, signal: AbortSignal): Promise<void> {
   await ctx.ready
   if (!available(ctx)) { ctx.report('history', health('paused', 'feishuBotMissing')); return }
@@ -136,8 +154,7 @@ async function backfillLoop(ctx: SourceContext, signal: AbortSignal): Promise<vo
       continue
     }
     const seen = ctx.state.get(KV.feishu.chats) ?? {}
-    const known = Object.entries(seen).filter(([, direct]) => direct && config.directMessages)
-    const chats = { ...Object.fromEntries(config.chats.map(chat => [chat.chatId, false])), ...Object.fromEntries(known) }
+    const chats = historyChats(config, ctx.state.get(KV.sources.labels(SOURCE)) ?? {}, seen)
     const errors: string[] = []
     const tally = { skipped: 0 }
     for (const [chatId, direct] of Object.entries(chats)) {
@@ -153,9 +170,10 @@ async function backfillLoop(ctx: SourceContext, signal: AbortSignal): Promise<vo
     }
     await pollThreads(ctx, signal, tally)
     const skipped = tally.skipped ? `; ${tally.skipped} unreadable messages skipped` : ''
+    const recovered = config.otherChats === 'all' ? 'Configured groups, other joined groups and known direct chats' : 'Configured groups and known direct chats'
     if (!signal.aborted) ctx.report('history', errors.length
       ? { state: 'error', detail: errors.join('\n') }
-      : { state: 'ready', detail: `Configured groups and known direct chats recovered${skipped}`, at: new Date().toISOString() })
+      : { state: 'ready', detail: `${recovered} recovered${skipped}`, at: new Date().toISOString() })
     await delay(60_000, undefined, { signal }).catch(() => {})
   }
 }
