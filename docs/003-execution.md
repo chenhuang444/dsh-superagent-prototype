@@ -169,7 +169,7 @@ On Gerrit there is no auto-merge and no merge tool. The host never votes, submit
 
 A Ticket follows the pull request it started from once its Executor reports it. It also follows each pull request opened from its branch once reported by the Executor or found by the GitHub Source. Reopened pull requests are followed again.
 
-The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
+The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions: a later human comment that addresses the agent resumes it. An unaddressed human comment does not resume a Ticket that ended merged or closed; when no other Ticket owns it, it goes to Eval as an ordinary message and may become a candidate.
 
 A close does not end the Ticket while resumed, retried or recovered work is unfinished. It also waits if the Executor acknowledged or answered a follow-up it owns but has not since made a non-progress Report or ended a turn after reading that message. A later `ready` Report ends the Ticket once the same pull-request completion rule is satisfied.
 
@@ -181,13 +181,13 @@ Chat Channels receive one final notice about the pull-request outcome. GitHub al
 
 A Gerrit Ticket follows the change it started from once its Executor reports its `change_number`, and the change the host uploaded for it. The host binds at most one change per Ticket and repository; a change that already ended is validated but not bound, and the next poll reports its end. A source-change Ticket comments only and refuses uploads; an uploaded change belongs to the Ticket named in the host's upload record.
 
-The Ticket is done when its change is submitted (`merged`) or abandoned (`closed`). A merge or abandonment does not end the Ticket while resumed, retried or recovered work is unfinished; the same follow-up conditions as for pull requests apply, and a later `ready` Report ends it once that work is done. The Ticket keeps its Subscription to the change, so a person's addressed comment later can resume it; an unaddressed comment, pure vote or label change never does.
+The Ticket is done when its change is submitted (`merged`) or abandoned (`closed`). A merge or abandonment does not end the Ticket while resumed, retried or recovered work is unfinished; the same follow-up conditions as for pull requests apply, and a later `ready` Report ends it once that work is done. The Ticket keeps its Subscription to the change. A later addressed comment resumes it. An unaddressed comment does not resume a Ticket whose change was submitted or abandoned: with **Receive ordinary comments and change messages** (`observeComments`) on it becomes an ordinary Trigger and, when no other Ticket owns it, goes to Eval and may become a candidate; pure votes and label changes never become Triggers. With `observeComments` off, only addressed comments become Triggers at all.
 
 Chat Channels receive one final notice about a submitted or abandoned change: a Markdown link to the change page named `!12` (or `<repo>!<n>` for a companion repository), followed by `has merged.` or `was closed without merging.` in the request's language. The Gerrit change page shows the submitted or abandoned state itself, so no notice is posted on the change. The post is idempotent per Ticket, Channel and outcome.
 
 ### Follow-ups and context Threads
 
-The Executor decides human follow-ups on its Ticket's own Threads. It handles in-scope requests and hands back requests beyond its scope or for another Ticket. Once no Executor owns the message, it becomes a candidate for the main Session. The main Session may otherwise act on the follow-up only to stop work at the person's request.
+The Executor decides human follow-ups on its Ticket's own Threads. It handles in-scope requests and hands back requests beyond its scope or for another Ticket. Once no Executor owns the message, it becomes a candidate for the main Session. The main Session may otherwise act on the follow-up only to stop work at the person's request. A Ticket whose review ended merged or closed owns no unaddressed message on its Threads: that message is never delivered to its Executor and gets no follow-up strength from it; once no other Ticket owns it, it goes to Eval as an ordinary message, where the admission table decides whether it becomes a candidate. An addressed message still resumes such a Ticket. Other ended Tickets that a person did not stop, including those ended `completed` or `dropped`, still resume on a human message.
 
 An Input counts as read after the Session takes it into a step and subsequently reports or ends a turn. When a Ticket ends, unread messages that were not acknowledged, answered or handed back return to Eval, as described in [002 Authorization](002-authorization.md). Read messages left without action, such as thanks, do not.
 
@@ -314,7 +314,7 @@ Stops dispatch, new Evals, Eval timeouts, Input delivery and replies; a launch a
 
 Sources keep recording Triggers, and a running Executor turn is not interrupted.
 
-A person's message to an ended Ticket waits: the first pass after the pause resumes the Ticket, if its Mandate holds under the Policy then.
+A person's message that resumes an ended Ticket waits: the first pass after the pause resumes the Ticket, if its Mandate holds under the Policy then. A message that does not resume one, such as an unaddressed message on a merged or closed Ticket, waits for Eval like any other candidate.
 
 An Eval in progress does not expire during a pause; its deadline moves later by the pause's length.
 ### Invalid configuration

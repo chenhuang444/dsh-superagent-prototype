@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { key } from '../src/core/index.ts'
 import { addressesAgent, authorOf, byAgent, ChangeSchema, changeMessageTrigger, changeRef, commentPlace, commentTrigger, CommentsSchema,
-  gerritChangeUrl, gerritChannel, gerritThread, gerritThreadKey, isHuman, parseGerritThread, sameGerritAccount, type GerritIdentity }
-  from '../src/sources/gerrit-trigger.ts'
+  forOwnerOnly, gerritChangeUrl, gerritChannel, gerritThread, gerritThreadKey, isHuman, mentionsAccount, parseGerritThread, reviewMessageText,
+  sameGerritAccount, type GerritIdentity } from '../src/sources/gerrit-trigger.ts'
 import { AGENT, ALICE, agentAccount, CHANGE_URL, change, comment, GERRIT_URL, message, user } from './fixtures/gerrit.ts'
 
 const MAIN = { id: 'main', project: 'acme/widgets' }
@@ -67,7 +67,7 @@ describe('addressing under dedicated identity', () => {
 describe('addressing under personal identity', () => {
   it('accepts the trigger word and a colon at a line start after mentions, but never @owner alone', () => {
     for (const text of ['agent: fix the margin', '@alice agent: fix', 'hello\nAgent: change it', 'agent：fix', '@bob, agent: please',
-      'agent : spaced', '  agent: indented']) {
+      'agent : spaced', '  agent: indented', '<GERRIT_ACCOUNT_1000005> agent: fix', '@alice@example.com agent: fix', '@bob@example.com agent: fix']) {
       expect(addressesAgent(text, PERSON), text).toBe(true)
     }
     for (const text of ['@alice can you look?', '@agent-bot old style', 'please agent: fix', '> agent: quoted', '```\nagent: in code\n```',
@@ -76,6 +76,19 @@ describe('addressing under personal identity', () => {
     }
     // A host-written message can only reach the agent through the trigger word, never a mention of the shared account.
     expect(addressesAgent('@alice please check', PERSONAL_AGENT)).toBe(false)
+  })
+  it('treats a comment that only mentions the operator as for the owner, unless it also summons the agent', () => {
+    for (const text of ['@alice could you check?', 'hi @alice.', 'mail @alice@example.com', '<GERRIT_ACCOUNT_1000005> take a look', '@ALICE see above']) {
+      expect(forOwnerOnly(text, PERSON), text).toBe(true)
+    }
+    for (const text of ['agent: fix', '@alice agent: fix', '@alice@example.com agent: fix', '@bob could you check?', '`@alice` in code',
+      '> @alice quoted', '@alice-bot check']) {
+      expect(forOwnerOnly(text, PERSON), text).toBe(false)
+    }
+    // Under dedicated the account is the agent's own and there is no owner-only meaning.
+    expect(forOwnerOnly('@agent-bot check', AGENT)).toBe(false)
+    expect(mentionsAccount('@alice check', PERSON)).toBe(true)
+    expect(mentionsAccount('agent: fix', PERSON)).toBe(false)
   })
 })
 
@@ -141,6 +154,88 @@ describe('change messages as Triggers', () => {
       url: `https://gerrit.example.com/c/acme/web/+/7#message-m9`,
       channel: { thread: 'gerrit:web:7', address: { kind: 'change', number: '7', project: 'acme/web', repo: 'web', url: 'https://gerrit.example.com/c/acme/web/+/7' } },
       meta: { repoId: 'web', project: 'acme/web', changeNumber: 7, kind: 'message', messageId: 'm9', addressed: 'mention' } })
+  })
+})
+
+describe('ordinary comments under observation', () => {
+  it('keeps the person\'s text of a review and drops pure votes and review summaries', () => {
+    for (const text of ['Patch Set 1: Code-Review+2', 'Patch Set 2: Verified+1 Code-Review+1 (2 comments)', 'Patch Set 1: -Code-Review',
+      'Patch Set 1: Code-Review-1', 'Patch Set 1: Foo-1', 'Patch Set 1: Custom-Label+1 (1 comment)', 'Code-Review+2',
+      'Patch Set 1: Code-Review+2 (2 comments)', 'Patch Set 1:\n\n(2 comments)', 'Patch Set 1: (1 comment)'])
+      expect(reviewMessageText(text), text).toBeUndefined()
+    expect(reviewMessageText('Patch Set 1: Thanks!')).toBe('Thanks!')
+    expect(reviewMessageText('Patch Set 1:\n\nThis is the first message.')).toBe('This is the first message.')
+    expect(reviewMessageText('Patch Set 1: Code-Review+2\n\nPlease rename this')).toBe('Please rename this')
+    expect(reviewMessageText('Patch Set 1: Verified+1 Code-Review+1 (2 comments)\n\nPlease rename this')).toBe('Please rename this')
+    expect(reviewMessageText('Patch Set 1: Code-Review+2\n\n(2 comments)\n\nPlease rename this')).toBe('Please rename this')
+    // Text that happens to start like a vote is kept once the summary is over.
+    expect(reviewMessageText('Patch Set 1: Code-Review+2\n\nCode-Review+2 is too strict here')).toBe('Code-Review+2 is too strict here')
+    expect(reviewMessageText('Please rename this')).toBe('Please rename this')
+  })
+  it('emits an ordinary human change message without addressed when observed, and nothing when not', () => {
+    const observed = { observed: true }
+    const ordinary = changeMessageTrigger(message('m1', ALICE, 'could we rename this?'), MAIN_REF, AGENT, observed)!
+    expect(ordinary).toMatchObject({ id: key('gerrit-message', 'main', '12', 'm1'), human: true, actor: { source: 'gerrit', id: 'alice' },
+      text: 'could we rename this?', url: `${CHANGE_URL}#message-m1`,
+      channel: { source: 'gerrit', thread: 'gerrit:12', address: { kind: 'change', number: '12', project: 'acme/widgets', url: CHANGE_URL } },
+      meta: { repoId: 'main', project: 'acme/widgets', changeNumber: 12, kind: 'message', messageId: 'm1' } })
+    expect(ordinary).not.toHaveProperty('addressed')
+    expect(ordinary.meta).not.toHaveProperty('addressed')
+    expect(changeMessageTrigger(message('m2', ALICE, 'could we rename this?'), MAIN_REF, AGENT)).toBeUndefined()
+    for (const text of ['Patch Set 1: Code-Review+2', 'Patch Set 2: Verified+1 Code-Review+1 (2 comments)', 'Patch Set 1: -Code-Review', 'Patch Set 1: Foo-1'])
+      expect(changeMessageTrigger(message('v', ALICE, text), MAIN_REF, AGENT, observed), text).toBeUndefined()
+    // A reviewer's text after the summary, and a plain review message, are ordinary Triggers.
+    expect(changeMessageTrigger(message('m3', ALICE, 'Patch Set 1: Code-Review+2\n\nPlease rename this'), MAIN_REF, AGENT, observed)?.text)
+      .toBe('Please rename this')
+    expect(changeMessageTrigger(message('m4', ALICE, 'Patch Set 1: Thanks!'), MAIN_REF, AGENT, observed)?.text).toBe('Thanks!')
+    // An addressed message remains explicit and keeps its text as written.
+    expect(changeMessageTrigger(message('m5', ALICE, 'agent: fix the margin'), MAIN_REF, PERSON, observed))
+      .toMatchObject({ addressed: 'mention', text: 'agent: fix the margin' })
+    // System, agent, host-tagged and service-user messages stay excluded.
+    expect(changeMessageTrigger(message('m6', agentAccount(), 'ordinary note'), MAIN_REF, AGENT, observed)).toBeUndefined()
+    expect(changeMessageTrigger(message('m7', user('svc', { tags: ['SERVICE_USER'] }), 'ordinary note'), MAIN_REF, AGENT, observed)).toBeUndefined()
+    expect(changeMessageTrigger(message('m8', ALICE, 'ordinary note', { tag: 'dsh-superagent:x' }), MAIN_REF, PERSON, observed)).toBeUndefined()
+  })
+  it('emits an ordinary human inline comment without addressed when observed, skipping empty and owner-only ones', () => {
+    const observed = { observed: true }
+    const ordinary = commentTrigger(comment('c1', ALICE, 'nit: rename this'), 'src/render.ts', MAIN_REF, AGENT, observed)!
+    expect(ordinary).toMatchObject({ id: key('gerrit-comment', 'main', '12', 'c1'), human: true, actor: { source: 'gerrit', id: 'alice' },
+      text: 'src/render.ts:43\n\nnit: rename this', url: `${CHANGE_URL}#comment-c1`,
+      channel: { source: 'gerrit', thread: 'gerrit:12', address: { kind: 'change', number: '12', project: 'acme/widgets', commentId: 'c1',
+        path: 'src/render.ts', line: '43', patchSet: '1', url: CHANGE_URL } },
+      meta: { repoId: 'main', project: 'acme/widgets', changeNumber: 12, kind: 'comment', commentId: 'c1', path: 'src/render.ts', line: 43, patchSet: 1 } })
+    expect(ordinary).not.toHaveProperty('addressed')
+    expect(ordinary.meta).not.toHaveProperty('addressed')
+    expect(commentTrigger(comment('c2', ALICE, 'nit: rename this'), 'src/render.ts', MAIN_REF, AGENT)).toBeUndefined()
+    expect(commentTrigger(comment('c3', ALICE, '', { unresolved: false }), 'src/render.ts', MAIN_REF, AGENT, observed)).toBeUndefined()
+    expect(commentTrigger(comment('c4', agentAccount(), 'ordinary note'), 'src/render.ts', MAIN_REF, AGENT, observed)).toBeUndefined()
+    expect(commentTrigger(comment('c5', ALICE, 'ordinary note', { tag: 'dsh-superagent:x' }), 'src/render.ts', MAIN_REF, PERSON, observed)).toBeUndefined()
+    // A comment that only asks the operator is kept for the person until the agent has joined the change.
+    expect(commentTrigger(comment('c6', ALICE, '@alice take a look'), 'src/render.ts', MAIN_REF, PERSON, observed)).toBeUndefined()
+    expect(commentTrigger(comment('c7', ALICE, '@alice take a look'), 'src/render.ts', MAIN_REF, PERSON, { observed: true, joined: true }))
+      .toMatchObject({ text: 'src/render.ts:43\n\n@alice take a look' })
+    expect(commentTrigger(comment('c7', ALICE, '@alice take a look'), 'src/render.ts', MAIN_REF, PERSON, { observed: true, joined: true }))
+      .not.toHaveProperty('addressed')
+    // Addressed inline comments stay explicit.
+    expect(commentTrigger(comment('c8', ALICE, 'agent: rename this'), 'src/render.ts', MAIN_REF, PERSON, observed))
+      .toMatchObject({ addressed: 'mention' })
+  })
+  it('leaves comments that only mention the operator for the person unless the agent has joined', () => {
+    const observed = { observed: true }
+    const owner = message('m1', ALICE, '@alice could you check?')
+    expect(changeMessageTrigger(owner, MAIN_REF, PERSON, observed)).toBeUndefined()
+    const kept = changeMessageTrigger(owner, MAIN_REF, PERSON, { observed: true, joined: true })!
+    expect(kept).toMatchObject({ text: '@alice could you check?' })
+    expect(kept).not.toHaveProperty('addressed')
+    // Another person's mention and the operator's own ordinary comment are not owner-only.
+    expect(changeMessageTrigger(message('m2', ALICE, '@bob could you check?'), MAIN_REF, PERSON, observed))
+      .toMatchObject({ text: '@bob could you check?' })
+    expect(changeMessageTrigger(message('m3', ALICE, 'looks good to me'), MAIN_REF, PERSON, observed))
+      .toMatchObject({ text: 'looks good to me' })
+    // An owner mention with the trigger is an addressed request; under dedicated the operator is not special.
+    expect(changeMessageTrigger(message('m4', ALICE, '@alice agent: fix'), MAIN_REF, PERSON, observed)).toMatchObject({ addressed: 'mention' })
+    expect(changeMessageTrigger(message('m5', ALICE, '@alice could you check?'), MAIN_REF, AGENT, observed))
+      .toMatchObject({ text: '@alice could you check?' })
   })
 })
 

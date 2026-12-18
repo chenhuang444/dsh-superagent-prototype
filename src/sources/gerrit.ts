@@ -1,10 +1,12 @@
 /**
  * Gerrit source kind definition, project polling loop (primary and companion projects), and Cordis plugin entry.
  *
- * Only explicitly addressed, human, non-agent change messages and inline comments become Triggers: with `personal` the
+ * Human, non-agent change messages and inline comments become Triggers when they address the agent: with `personal` the
  * operator starts a line with the trigger word and a colon; with `dedicated` a person mentions the service account by
- * username, email or `<GERRIT_ACCOUNT_<id>>`. Ordinary comments, pure votes, label changes and system messages never wake
- * the agent; a followed change's merge or abandonment still closes its Thread.
+ * username, email or `<GERRIT_ACCOUNT_<id>>`. With `observeComments` on, ordinary human comments and change messages in the
+ * configured projects also become Triggers for the Policy's admission table and for followed changes; pure votes, label
+ * changes, system messages and comments meant only for the operator (unless the agent joined the change) never do. A
+ * followed change's merge or abandonment still closes its Thread.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
@@ -13,21 +15,23 @@ import { GerritAccountsSchema, gerritOf, primaryRepo, repoOf, type Deployment, t
 import { gerritMirrorPath } from '../forge/gerrit-git.ts'
 import { gerritAfter, gerritTimeMs } from '../forge/gerrit-http.ts'
 import { CliError, validItems, type Tally } from '../infra/commands.ts'
+import { sameName } from '../infra/text.ts'
 import { LIMITS } from '../limits.ts'
 import { KV } from '../kv.ts'
 import { sendGerrit, gerritLink } from './gerrit-channel.ts'
 import { changeName, changesOf, observeChange, readChange, readComments } from './gerrit-change.ts'
 import { flatComments, gerritThreadContext } from './gerrit-read.ts'
-import { changeMessageTrigger, changeRef, ChangeSchema, commentTrigger, gerritChangeUrl, gerritThread, gerritThreadKey, parseGerritThread, SOURCE, type Change }
-  from './gerrit-trigger.ts'
+import { authorOf, byAgent, changeMessageTrigger, changeRef, ChangeSchema, commentTrigger, gerritChangeUrl, gerritThread, gerritThreadKey, parseGerritThread, SOURCE,
+  type Change, type ChangeMessage, type Comment, type MaybeActor } from './gerrit-trigger.ts'
 import { health, sourceContext, type Health, type SourceContext } from './host.ts'
 import type { Localized, SourceKind } from './kind.ts'
 import { pause, pollThreads as pollEach } from './poll.ts'
 
-/** The Gerrit Source's configuration: the account fields setup reads plus the polling tunables. */
+/** The Gerrit Source's configuration: the account fields setup reads plus the polling tunables and the receive switch. */
 export const GerritConfigSchema = GerritAccountsSchema.extend({
   pollSeconds: z.number().int().min(60).max(3600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
+  observeComments: z.boolean().default(false),
 }).strict()
 export type GerritConfig = z.infer<typeof GerritConfigSchema>
 const USERNAME = '[A-Za-z0-9_.\\-]+'
@@ -42,7 +46,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 export const gerritKind: SourceKind<GerritConfig> = {
   kind: SOURCE,
   title: { zh: 'Gerrit', en: 'Gerrit' },
-  description: { zh: '智能体的 Gerrit 账号；只接收明确找它的变更消息和行内评论（行首写触发词加冒号，或 @ 服务账号），以及已订阅变更的合并与放弃。', en: 'The agent\'s Gerrit account; receives only change messages and inline comments that explicitly address it (the trigger word and a colon at a line start, or a mention of the service account), plus merges and abandonments of subscribed changes.' },
+  description: { zh: '智能体的 Gerrit 账号；默认只接收明确找它的变更消息和行内评论（行首写触发词加冒号，或 @ 服务账号），以及已订阅变更的合并与放弃；打开接收普通评论后，普通评论也可成为候选或跟进。', en: 'The agent\'s Gerrit account; by default receives only change messages and inline comments that explicitly address it (the trigger word and a colon at a line start, or a mention of the service account), plus merges and abandonments of subscribed changes; with ordinary comments received, ordinary comments can also become candidates or follow-ups.' },
   schema: GerritConfigSchema,
   fields: [
     { key: 'url', type: 'text', pattern: GERRIT_URL, label: { zh: 'Gerrit 地址', en: 'Gerrit address' },
@@ -74,12 +78,14 @@ export const gerritKind: SourceKind<GerritConfig> = {
         { value: 'personal', label: { zh: '我本人的账号（personal）', en: 'My own account (personal)' } }],
       hint: { zh: 'dedicated：专门建的服务账号（建议加入 Gerrit 的 Service Users 组）；@ 它的用户名、邮箱或 <GERRIT_ACCOUNT_id> 就是找智能体，它写的一切都算智能体的。personal：智能体用你本人的账号，写出的内容带 [superagent] 前缀、署名和 dsh-superagent 标签，找智能体要在行首写触发词加冒号；@ 你是找你本人。两种身份下推送和所有写操作都经宿主代理，执行器没有 Gerrit 凭据。保存后重启 dsh-superagent。', en: 'dedicated: a service account made for it (preferably in Gerrit\'s Service Users group); mentioning its username, email or <GERRIT_ACCOUNT_id> addresses the agent, and everything it writes counts as the agent\'s. personal: the agent acts with your own account and marks and signs what it writes with a [superagent] prefix and dsh-superagent tag; people address it with the trigger word and a colon at a line start, and mentioning you reaches you. With either identity every push and write is host-mediated; workers get no Gerrit credential. Saving restarts dsh-superagent.' } },
     { key: 'trigger', type: 'text', pattern: '[A-Za-z][A-Za-z0-9_\\-]{0,31}', label: { zh: '触发词', en: 'Trigger' },
-      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体，例如 agent: 把间距改成 8px。引用和代码里的不算；普通评论和纯投票不会唤醒智能体。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses the agent, as in agent: set the gap to 8px. Quotes and code do not count; ordinary comments and pure votes never wake the agent.' } },
+      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体，例如 agent: 把间距改成 8px。引用和代码里的不算；默认普通评论不会唤醒智能体，打开“接收普通评论与变更消息”后才会成为候选。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses the agent, as in agent: set the gap to 8px. Quotes and code do not count; ordinary comments do not wake the agent by default, and become candidates only when Receive ordinary comments and change messages is on.' } },
+    { key: 'observeComments', type: 'switch', label: { zh: '接收普通评论与变更消息', en: 'Receive ordinary comments and change messages' },
+      hint: { zh: '打开后，未明确找智能体的普通变更消息和行内评论也会收到，由策略的接收表决定是否成为候选；已跟票或已订阅变更上的普通评论会作为跟进交给对应工单。纯投票、标签变化、系统消息和只 @ 本人的评论仍不唤醒（智能体已参与该变更时除外）。从打开时开始，不读以前的评论。', en: 'Ordinary change messages and inline comments that do not address the agent are received too, and the Policy\'s admission table decides whether they become candidates; ordinary comments on a followed or subscribed change reach its tickets as follow-ups. Pure votes, label changes, system messages and comments meant only for the account holder still do not wake the agent (unless the agent has joined the change). Starts when switched on; earlier comments are not read.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
   ],
-  // Every Gerrit Trigger is an explicitly addressed comment or change message, so only the admission row of comments applies.
-  scope: () => ({ listened: true, observed: false, row: 'comments' }),
+  // Every Gerrit Trigger is a change message or inline comment; the comments row applies, and observed follows the receive switch.
+  scope: (_input, config) => ({ listened: true, observed: config.observeComments, row: 'comments' }),
   health: ['gerrit'],
   channel: { send: sendGerrit, link: gerritLink },
   threadContext: gerritThreadContext,
@@ -106,9 +112,14 @@ export const gerritKind: SourceKind<GerritConfig> = {
     schema: z.object({ allowed: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_.-]+$/) }).strict()).default([]) }).strict(),
     fields: [{ key: 'allowed', type: 'rows', label: { zh: '能发起工作的 Gerrit 账号', en: 'Gerrit accounts that may originate work' },
       columns: [{ key: 'id', type: 'text', label: { zh: '用户名', en: 'Username' }, pattern: USERNAME }] }],
-    explicit: { zh: '名单里的账号在变更消息或行内评论里 @ 智能体账号（服务账号的用户名、邮箱或 <GERRIT_ACCOUNT_id>）；用本人账号时是在行首写触发词加冒号（默认 `agent:`）。普通评论、纯投票和标签变化不算。', en: 'An account on the list mentions the agent\'s account in a change message or inline comment (the service account\'s username, email or <GERRIT_ACCOUNT_id>); with an own account, writes the trigger word and a colon at a line start (`agent:` by default). Ordinary comments, pure votes and label changes do not count.' },
-    rows: () => [{ id: 'comments', label: { zh: '变更消息与行内评论', en: 'Change messages and inline comments' }, note: { zh: '仅明确找智能体', en: 'Addressed only' },
-      cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } }],
+    explicit: { zh: '名单里的账号在变更消息或行内评论里 @ 智能体账号（服务账号的用户名、邮箱或 <GERRIT_ACCOUNT_id>）；用本人账号时是在行首写触发词加冒号（默认 `agent:`）。普通评论不算明确请求，打开接收普通评论后只能成为推断的候选；纯投票和标签变化不算。', en: 'An account on the list mentions the agent\'s account in a change message or inline comment (the service account\'s username, email or <GERRIT_ACCOUNT_id>); with an own account, writes the trigger word and a colon at a line start (`agent:` by default). Ordinary comments never make an explicit request and become inferred candidates only when ordinary comments are received; pure votes and label changes do not count.' },
+    rows(stored) {
+      const config = GerritConfigSchema.partial().parse(stored)
+      const observed = config.observeComments === true
+      return [{ id: 'comments', label: { zh: '变更消息与行内评论', en: 'Change messages and inline comments' },
+        note: observed ? { zh: '全部', en: 'All' } : { zh: '仅明确找智能体', en: 'Addressed only' },
+        cells: { listedUnaddressed: observed, unlistedAddressed: true, unlistedUnaddressed: observed } }]
+    },
   },
   environment: {
     variables: [
@@ -209,6 +220,8 @@ const gerritRepos = (deployment: Deployment): RepoAccount[] => {
 }
 interface Round {
   started: string; signal?: AbortSignal | undefined
+  /** When `observeComments` took effect, cached for this round; undefined while the Source does not observe ordinary comments. */
+  observeSince?: string | undefined
   /** Change reads of this round by Thread key, so a followed or subscribed change is read once. */
   changes: Map<string, Promise<Change>>
   /** Thread keys already processed this round. */
@@ -218,6 +231,22 @@ interface Round {
 const newRound = (signal?: AbortSignal): Round => ({ started: new Date().toISOString(), signal, changes: new Map(), read: new Set(),
   failures: [], dropped: [], malformed: [], tally: { skipped: 0 } })
 const stopped = (ctx: SourceContext, round: Round): boolean => !!round.signal?.aborted || !ctx.config(SOURCE)
+/**
+ * The time ordinary comments started being received: stored once when `observeComments` is switched on and cleared while it
+ * is off. Unaddressed ordinary Triggers before it are skipped, so switching observation on never replays a change's history.
+ */
+function observeSince(ctx: SourceContext, round: Round): string | undefined {
+  const config = ctx.config<GerritConfig>(SOURCE)
+  if (!config?.observeComments) {
+    ctx.state.set(KV.gerrit.observeComments, undefined)
+    return undefined
+  }
+  const stored = round.observeSince ?? ctx.state.get(KV.gerrit.observeComments)
+  if (stored) { round.observeSince = stored; return stored }
+  round.observeSince = round.started
+  ctx.state.set(KV.gerrit.observeComments, round.started)
+  return round.started
+}
 /** True when Gerrit answers 404 for a change it still lists: the change was deleted or moved away. */
 const deleted = (error: unknown): boolean => error instanceof CliError && error.code === 404
 /** `!12` for a change of the primary repository or `web!12` for a companion repository's, from a Thread id or key. */
@@ -254,10 +283,12 @@ function loadChange(ctx: SourceContext, round: Round, repo: RepoAccount, number:
  * One polling round: for each Gerrit repository (the connection's primary repository first, then companions), the changes
  * updated since its `after:` cursor with their messages and inline comments; then the changes open tickets follow, then
  * subscribed Threads within the polling horizon. Each step and each change fails on its own, so every step runs before the
- * round fails. A change Gerrit answers 404 for is only recorded.
+ * round fails. A change Gerrit answers 404 for is only recorded. Ordinary comments are received only from the recorded
+ * start of `observeComments` onward.
  */
 export async function pollRound(ctx: SourceContext, signal?: AbortSignal): Promise<void> {
   const round = newRound(signal)
+  observeSince(ctx, round)
   const repos = gerritRepos(ctx.deployment)
   let listed = 0
   for (const repo of repos) {
@@ -323,11 +354,36 @@ async function pollProject(ctx: SourceContext, round: Round, repo: RepoAccount):
   ctx.state.set(cursor, held ?? round.started)
   return changes.length
 }
+/** How close a review's change message and an inline comment must be to count as the same write. */
+const SAME_REVIEW_MS = 60_000
+/** Normalized text used to recognize a change message that repeats an inline comment. */
+const sameText = (text: string): string => text.replace(/\r\n/g, '\n').trim().replace(/\s+/g, ' ')
+/** True when two Gerrit authors name the same account: by account id when both carry one, else by username or email. */
+function sameAuthor(left: MaybeActor, right: MaybeActor): boolean {
+  if (!left || !right) return false
+  if (left._account_id != null && right._account_id != null) return left._account_id === right._account_id
+  if (left.username && right.username) return sameName(left.username, right.username)
+  return !!left.email && !!right.email && sameName(left.email, right.email)
+}
+/**
+ * True when an ordinary change message repeats one inline comment of the same review: the same author and normalized text,
+ * within a minute and, when both name a patch set, on the same one. Kept conservative so separate comments stay.
+ */
+function repeatsInline(message: { trigger: Trigger; source: ChangeMessage }, inline: { trigger: Trigger; comment: Comment }): boolean {
+  if (!sameAuthor(authorOf(message.source), inline.comment.author)) return false
+  if (sameText(message.trigger.text) !== sameText(inline.comment.message ?? '')) return false
+  if (message.source._revision_number != null && inline.comment.patch_set != null && message.source._revision_number !== inline.comment.patch_set) return false
+  const left = gerritTimeMs(message.trigger.at)
+  const right = gerritTimeMs(inline.trigger.at)
+  return Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= SAME_REVIEW_MS
+}
 /**
  * Processes one change read from a query or the detail endpoint: reconciles its lifecycle with following tickets, emits the
- * addressed human change messages and inline comments within the window as Triggers (oldest first), and records the
- * Thread's cursor. `since` filters by timestamp; a followed change with no Thread cursor yet is read from its whole history
- * and Trigger IDs deduplicate what the project query already delivered.
+ * human change messages and inline comments within the window as Triggers (oldest first), and records the Thread's cursor.
+ * Addressed comments are emitted as before; ordinary comments only while `observeComments` is on and at or after its recorded
+ * start, with pure votes and review summaries skipped. A followed change with no Thread cursor yet is read from its whole
+ * history for addressed comments, and Trigger IDs deduplicate what the project query already delivered; ordinary comments
+ * are always limited by the observation start.
  */
 async function processChange(ctx: SourceContext, round: Round, repo: RepoAccount, change: Change, since: string | undefined): Promise<void> {
   const thread = gerritThreadKey(repo.id, change._number)
@@ -336,17 +392,30 @@ async function processChange(ctx: SourceContext, round: Round, repo: RepoAccount
   const ref = changeRef({ id: repo.id, project: repo.project }, change._number, gerrit.url, change.project || repo.project)
   // Reconcile state first, so a merge or abandonment closes follows before its last messages are evaluated.
   observeChange(ctx, change, repo.id)
-  const pending: Trigger[] = []
+  const observing = observeSince(ctx, round)
+  const observed = observing !== undefined
+  const flat = flatComments(comments)
+  // The agent has joined a change once it wrote there (host-tagged, or its own account) or a ticket follows it; owner-only
+  // comments then stay ordinary comments instead of being left for the operator alone.
+  const joined = (change.messages ?? []).some(message => byAgent(authorOf(message), message.tag, gerrit))
+    || flat.some(({ comment }) => byAgent(comment.author, comment.tag, gerrit))
+    || (ctx.threads.get(thread)?.subscriptions.length ?? 0) > 0
+  const messages: { trigger: Trigger; source: ChangeMessage }[] = []
   for (const message of change.messages ?? []) {
     if (!inWindow(message.date, since)) continue
-    const trigger = changeMessageTrigger(message, ref, gerrit)
-    if (trigger) pending.push(trigger)
+    const trigger = changeMessageTrigger(message, ref, gerrit, { observed, joined })
+    if (trigger && (trigger.addressed || (observing !== undefined && inWindow(trigger.at, observing)))) messages.push({ trigger, source: message })
   }
-  for (const { path, comment } of flatComments(comments)) {
+  const inline: { trigger: Trigger; comment: Comment }[] = []
+  for (const { path, comment } of flat) {
     if (!inWindow(comment.updated, since)) continue
-    const trigger = commentTrigger(comment, path, ref, gerrit)
-    if (trigger) pending.push(trigger)
+    const trigger = commentTrigger(comment, path, ref, gerrit, { observed, joined })
+    if (trigger && (trigger.addressed || (observing !== undefined && inWindow(trigger.at, observing)))) inline.push({ trigger, comment })
   }
+  // One review with both a change-level message and an inline comment keeps only the inline Trigger when the message repeats it.
+  const pending: Trigger[] = messages.flatMap(message => message.trigger.addressed || !inline.some(item => repeatsInline(message, item))
+    ? [message.trigger] : [])
+  for (const { trigger } of inline) pending.push(trigger)
   pending.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
   for (const trigger of pending) {
     if (stopped(ctx, round)) throw new Error('The Gerrit Source stopped during the poll')
@@ -361,7 +430,7 @@ async function processChange(ctx: SourceContext, round: Round, repo: RepoAccount
  * Polls the changes open tickets follow, across repositories, at most once per round each: the source change of a ticket or
  * the host-uploaded change it binds is read even when the project query did not return it, so a merge, abandonment or
  * late comment is never missed. A Thread not yet seen has no Thread cursor, so its addressed history is read and dedupe by
- * Trigger ID decides what is new.
+ * Trigger ID decides what is new; ordinary comments are limited by the observation start recorded in KV.
  */
 export async function pollFollowed(ctx: SourceContext, signal?: AbortSignal, round = newRound(signal)): Promise<void> {
   // Context tickets bind no review, so only change tickets' followed changes are polled.

@@ -50,7 +50,7 @@ Use orchestrator_report progress for internal updates while the assignment conti
 To answer an explicit human question, include reply_to_trigger_id with that original question trigger ID and the concise answer.
 Never use reply_to_trigger_id to announce ordinary progress or a newly created unfinished MR.
 Use blocked only when implementation actually cannot proceed and a human must act, never merely because an unfinished MR exists.
-When the work ends with nothing for a human to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), report dropped: it closes the ticket without a message, and a person's later message on its threads resumes it.
+When the work ends with nothing for a human to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), report dropped: it closes the ticket without a message, and a person's later message on its threads resumes it (an unaddressed one resumes no merged or closed ticket).
 Call orchestrator_report with progress, ready, blocked, failed or dropped; include changes, tests actually run, risks, and the actual ticket MR number when available.
 Omit mr_number or use null if no MR exists; never fill it with a placeholder such as 1.
 A new MR must belong to this ticket branch in this ticket's repository project and the deployment's GitLab account; adopted work uses the original source MR.

@@ -38,7 +38,8 @@ interface Skill { name: string; description: string; content: string }
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  * The orchestrator limit was raised from 59,000 for multi-repository requirement groups: the main Session's route,
  * assessment, repository-read and reply descriptions gained the repository catalog fields (`repos`, `repo`), about 1.2k
- * characters; a GitHub deployment's built-in prompts, skills and Executor tools are snapshot-identical (tests/github-baseline.spec.ts).
+ * characters. Rule Sources and the merged/closed resume rules changed the shared prompt texts without passing this limit,
+ * and a GitHub deployment's built-in prompts, skills and Executor tools are held by tests/github-baseline.spec.ts.
  */
 const BUDGET: Record<Role, number> = { orchestrator: 61_000, worker: 40_500 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'

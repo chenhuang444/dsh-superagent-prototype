@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_RULES, RuleSchema, SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, listedBot, type Settings } from '../src/policy.ts'
+import { DEFAULT_RULES, RuleSchema, SettingsSchema, assessmentOutcome, enabledRules, policyEffects, ruleApplies, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, listedBot, type Settings } from '../src/policy.ts'
 import type { MandateBasis } from '../src/core/index.ts'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
@@ -26,6 +26,7 @@ const thread = (subscriptions: string[] = []): Thread => ({ key: 'feishu:x', ref
 const feishu = (overrides: Partial<Trigger> & { meta?: Record<string, unknown> } = {}): Trigger => ({ id: 't', source: 'feishu', threads: [{ source: 'feishu', id: 'x' }], actor: { source: 'feishu', id: MEMBER }, human: true, at: '', text: 'hi', addressed: 'mention', meta: { chatId: CHAT, direct: false, mentioned: true }, ...overrides })
 const unaddressed = (overrides: Partial<Trigger> = {}): Trigger => { const { addressed: _addressed, ...rest } = feishu(overrides); return rest }
 const github = (login: string, addressed?: 'mention'): Trigger => ({ id: 'g', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: login }, human: true, at: '', text: 'x', ...addressed ? { addressed } : {}, meta: { number: 1, isPr: true } })
+/** An ended ticket whose review closed unmerged: an unaddressed message there is no follow-up. */
 const ticket = { id: 'ticket', ended: { at: '', by: 'executor', reason: 'closed', outcome: 'closed' } } as Ticket
 
 describe('source scope', () => {
@@ -68,7 +69,10 @@ describe('gate', () => {
     const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
     expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: 'ou_guest' } }), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
     expect(policy.gate(unaddressed(quiet), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup', sender: 'Alice' } })
-    expect(policy.gate(github('someone'), thread(), [ticket])).toMatchObject({ admissible: true, strength: 'inferred' })
+    // A ticket whose review ended merged or closed takes no unaddressed follow-up; the admission table decides that message,
+    // while an addressed message is still a follow-up.
+    expect(policy.gate(github('someone'), thread(), [ticket])).toEqual({ admissible: false, reason: 'not_a_member' })
+    expect(policy.gate(github('someone', 'mention'), thread(), [ticket])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
     // A Thread a ticket follows only for context lends no follow-up: the admission table decides, as on any Thread.
     const context = { ...thread(['ticket']), context: ['ticket'] }
     expect(policy.gate(unaddressed(quiet), context, [ticket])).toMatchObject({ admissible: false })
@@ -149,6 +153,48 @@ describe('admission table', () => {
     const strict = setup(withTable({ [OBSERVED]: { listedUnaddressed: 'ignore', unlistedUnaddressed: 'ignore' } }))
     expect(strict.policy.gate(inChat(OBSERVED, MEMBER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup' } })
     expect(strict.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+  })
+  it('lends no follow-up strength to an unaddressed message when every ticket on the Thread ended merged or closed', () => {
+    const ended = (outcome: 'merged' | 'closed' | 'completed' | 'dropped') =>
+      ({ id: 'ticket', ended: { at: '', by: 'executor' as const, reason: outcome, outcome } }) as Ticket
+    const live = { id: 'ticket' } as Ticket
+    const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
+    const guest = unaddressed({ ...quiet, actor: { source: 'feishu', id: STRANGER } })
+    // A live ticket, or one that ended completed or dropped, takes an unaddressed follow-up as before.
+    expect(policy.gate(guest, thread(), [live])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    for (const outcome of ['completed', 'dropped'] as const) {
+      expect(policy.gate(guest, thread(), [ended(outcome)])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    }
+    // One live ticket among ended ones keeps the follow-up strength.
+    expect(policy.gate(guest, thread(), [ended('merged'), live])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    // A merged or closed ticket takes an addressed message as a follow-up, but no unaddressed one.
+    for (const outcome of ['merged', 'closed'] as const) {
+      expect(policy.gate(guest, thread(), [ended(outcome)])).toMatchObject({ admissible: false })
+      expect(policy.gate(inChat(CHAT, MEMBER, false), thread(), [ended(outcome)])).toMatchObject({ admissible: false, reason: 'no_mention' })
+    }
+    // The unaddressed message is an ordinary candidate only where the admission table admits one.
+    const observed = { actor: { source: 'feishu', id: STRANGER }, meta: { chatId: OBSERVED, direct: false, mentioned: false } }
+    expect(setup(withTable({ [OBSERVED]: { unlistedUnaddressed: 'inferred' } })).policy.gate(unaddressed(observed), thread(), [ended('merged')]))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', cell: 'unlistedUnaddressed', observation: { mode: 'auto' } } })
+    expect(setup(withTable({ [OBSERVED]: { unlistedUnaddressed: 'ignore' } })).policy.gate(unaddressed(observed), thread(), [ended('merged')])).toMatchObject({ admissible: false })
+    expect(setup(withTable({ [OBSERVED]: { listedUnaddressed: 'inferred' } })).policy.gate(inChat(OBSERVED, MEMBER, false), thread(), [ended('closed')]))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', cell: 'listedUnaddressed', observation: { mode: 'auto' } } })
+    expect(setup(withTable({ [OBSERVED]: { listedUnaddressed: 'ignore' } })).policy.gate(inChat(OBSERVED, MEMBER, false), thread(), [ended('closed')]))
+      .toMatchObject({ admissible: false })
+  })
+  it('lends no follow-up strength from a context-only peer ticket when the owning ticket ended merged or closed', () => {
+    const owner = { id: 'owner', ended: { at: '', by: 'executor' as const, reason: 'merged', outcome: 'merged' as const } } as Ticket
+    const peer = { id: 'peer' } as Ticket
+    const followedForContext = { ...thread(['owner', 'peer']), context: ['peer'] }
+    const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
+    // The live peer follows the Thread only for context, so the merged owner's Thread lends the unaddressed message no follow-up.
+    expect(policy.gate(unaddressed(quiet), followedForContext, [owner, peer])).toEqual({ admissible: false, reason: 'no_mention' })
+    expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: STRANGER } }), followedForContext, [owner, peer]))
+      .toEqual({ admissible: false, reason: 'not_a_member' })
+    // With the owning ticket live, an unaddressed message from the list is still its follow-up.
+    expect(policy.gate(unaddressed(quiet), followedForContext, [{ id: 'owner' } as Ticket, peer])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup' } })
+    expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: STRANGER } }), followedForContext, [{ id: 'owner' } as Ticket, peer]))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
   })
   it('invalidates a Mandate once its cell gives less than the strength it was accepted with, and keeps it while the cell holds', () => {
     const open = withTable({ [CHAT]: { unlistedAddressed: 'explicit' } })
@@ -346,11 +392,19 @@ describe('rule judgements', () => {
     const once = { ...assessment, rule_assessments: [assessment.rule_assessments[0]!, { rule_id: 'visual', matched: false, reason: 'no colors' }] }
     expect(assessmentOutcome(once, parsed, 'inferred')).toMatchObject({ kind: 'accept', rules: ['copy'] })
   })
-  it('gives new settings the plan change, API change and research rules switched off, so an assessment judges only the others', () => {
+  it('gives new settings the plan change, API change, research, review-fix and design-question rules switched off, so an assessment judges only the others', () => {
     const { rules } = SettingsSchema.parse({ eval: { mode: 'auto' } }).policy
     expect(rules.map(rule => [rule.id, rule.enabled])).toEqual([['copy', true], ['visual', true], ['plan-change', false], ['api-change', false],
-      ['research', false], ['bug-triage', false]])
+      ['research', false], ['bug-triage', false], ['review-fix', false], ['design-question', false]])
     expect(rules.find(rule => rule.id === 'research')!.kind).toBe('answer')
+    const review = rules.find(rule => rule.id === 'review-fix')!, design = rules.find(rule => rule.id === 'design-question')!
+    expect(review).toMatchObject({ name: 'Review fixes', enabled: false, sources: ['github', 'gitlab', 'gerrit'] })
+    expect(review.kind).toBeUndefined()
+    expect(review.matchIsRequest).toBeUndefined()
+    expect(design).toMatchObject({ name: 'Design questions', enabled: false, kind: 'answer', sources: ['github', 'gitlab', 'gerrit'] })
+    expect(design.matchIsRequest).toBeUndefined()
+    // The texts reach the Gerrit prompt too, so they name no code host or review workflow of another forge.
+    for (const rule of [review, design]) expect(rule.instruction).not.toMatch(/GitHub|GitLab|\bPRs?\b|\bMRs?\b|pull request|merge request/i)
     const direction = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
     const assessment = { decision: 'accept' as const, direction, title: 'Fix', scope: 'small', reason: 'asked', intent_evidence: 'quote',
       rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }, { rule_id: 'visual', matched: false, reason: 'no' }] }
@@ -394,6 +448,80 @@ describe('rule judgements', () => {
     expect(rule).toMatchObject({ enabled: false, matchIsRequest: true })
     expect(rule.kind).toBeUndefined()
     expect(rule.instruction).not.toMatch(/https?:|\.cn\b|\.com\b/)
+  })
+})
+describe('rule sources', () => {
+  const rules = [
+    { id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
+    { id: 'gl', name: 'GL', enabled: true, sources: ['gitlab'], instruction: 'Work on merge requests.' },
+    { id: 'off', name: 'Off', enabled: false, sources: ['gitlab'], instruction: 'Never enabled.' },
+    { id: 'ask', name: 'Ask', enabled: true, kind: 'answer' as const, sources: ['github', 'gitlab', 'gerrit'], instruction: 'Answer questions.' },
+  ]
+  const configured = (mode: 'auto' | 'observe' = 'auto') => SettingsSchema.parse({ eval: { mode }, policy: { rules } })
+  const scope = () => ({ scope: () => ({ listened: true as const, observed: true }) })
+  const direction = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
+  const assessment = (source: string, matched: string[]) => ({
+    decision: 'accept' as const, title: 'Fix', scope: 'small', reason: 'asked', intent_evidence: 'quote', worktree_name: 'fix-thing', direction,
+    rule_assessments: enabledRules(configured(), source).map(rule => ({ rule_id: rule.id, matched: matched.includes(rule.id), reason: 'judged' })),
+  })
+  it('limits a rule to the Source kinds it names, and lets one without sources apply everywhere', () => {
+    const parsed = configured()
+    expect(ruleApplies(rules[0]!, 'feishu')).toBe(true)
+    expect(ruleApplies(rules[0]!)).toBe(true)
+    expect(ruleApplies(rules[1]!, 'gitlab')).toBe(true)
+    expect(ruleApplies(rules[1]!, 'github')).toBe(false)
+    expect(ruleApplies(rules[1]!)).toBe(true)
+    expect(enabledRules(parsed).map(rule => rule.id)).toEqual(['copy', 'gl', 'ask'])
+    expect(enabledRules(parsed, 'gitlab').map(rule => rule.id)).toEqual(['copy', 'gl', 'ask'])
+    expect(enabledRules(parsed, 'github').map(rule => rule.id)).toEqual(['copy', 'ask'])
+    expect(enabledRules(parsed, 'feishu').map(rule => rule.id)).toEqual(['copy'])
+    expect(() => RuleSchema.parse({ id: 'bad', name: 'Bad', enabled: true, sources: [], instruction: 'x' })).toThrow()
+    expect(() => RuleSchema.parse({ id: 'bad', name: 'Bad', enabled: true, sources: ['gitlab', 'gitlab'], instruction: 'x' })).toThrow('Duplicate rule sources')
+    expect(() => RuleSchema.parse({ id: 'bad', name: 'Bad', enabled: true, sources: ['GitLab'], instruction: 'x' })).toThrow()
+    expect(() => RuleSchema.parse({ id: 'bad', name: 'Bad', enabled: true, sources: ['git_lab'], instruction: 'x' })).toThrow()
+  })
+  it('judges an assessment against only the enabled rules that apply to its Source', () => {
+    expect(assessmentOutcome(assessment('gitlab', ['gl']), configured(), 'inferred', 'gitlab')).toMatchObject({ kind: 'accept', rules: ['gl'] })
+    expect(assessmentOutcome(assessment('github', ['ask']), configured(), 'inferred', 'github')).toMatchObject({ kind: 'accept', rules: ['ask'], answer: true })
+    // A rule of another Source is neither required nor allowed in the judgements.
+    const extra = { ...assessment('github', ['copy']), rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'r' }, { rule_id: 'gl', matched: false, reason: 'r' }] }
+    expect(() => assessmentOutcome(extra, configured(), 'inferred', 'github')).toThrow('Exactly one assessment for every enabled rule')
+    const missing = { ...assessment('gitlab', ['gl']), rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'r' }] }
+    expect(() => assessmentOutcome(missing, configured(), 'inferred', 'gitlab')).toThrow('Exactly one assessment for every enabled rule')
+    // Without a Source (records and callers from before it), every enabled rule is judged.
+    const all = { ...assessment('gitlab', []), rule_assessments: ['copy', 'gl', 'ask'].map(id => ({ rule_id: id, matched: false, reason: 'r' })) }
+    expect(assessmentOutcome(all, configured(), 'inferred')).toMatchObject({ kind: 'ignore', reason: { code: 'noRuleMatched' } })
+  })
+  it('admits an inferred accept only on enabled rules that apply to the Trigger\'s Source', () => {
+    const policy = settingsPolicy(configured(), scope())
+    expect(policy.admitsInferred(['gl'], 'gitlab')).toBe(true)
+    expect(policy.admitsInferred(['gl'], 'github')).toBe(false)
+    expect(policy.admitsInferred(['copy'], 'feishu')).toBe(true)
+    expect(policy.admitsInferred(['ask'], 'gitlab')).toBe(true)
+    expect(policy.admitsInferred(['off'], 'gitlab')).toBe(false)
+    expect(policy.admitsInferred([], 'gitlab')).toBe(false)
+    expect(settingsPolicy(configured('observe'), scope()).admitsInferred(['gl'], 'gitlab')).toBe(false)
+  })
+  it('keeps an inferred Mandate only while its matched rules are enabled and apply to its Source', () => {
+    const mandate = { strength: 'inferred' as const, policyVersion: '', actor: { source: 'gitlab', id: 'alice' }, scope: '',
+      basis: { via: 'followup' as const, source: 'gitlab', rules: ['gl'] } }
+    expect(settingsPolicy(configured(), scope()).revalidate(mandate)).toBe(true)
+    const moved = SettingsSchema.parse({ eval: { mode: 'auto' }, policy: { rules: [{ id: 'gl', name: 'GL', enabled: true, sources: ['github'], instruction: 'x' }] } })
+    expect(settingsPolicy(moved, scope()).revalidate(mandate)).toBe(false)
+    // Without a recorded Source the actor's Source decides.
+    const older = { ...mandate, basis: { via: 'followup' as const, rules: ['gl'] } }
+    expect(settingsPolicy(configured(), scope()).revalidate(older)).toBe(true)
+    expect(settingsPolicy(moved, scope()).revalidate(older)).toBe(false)
+    const disabled = SettingsSchema.parse({ eval: { mode: 'auto' }, policy: { rules: [{ id: 'gl', name: 'GL', enabled: false, sources: ['gitlab'], instruction: 'x' }] } })
+    expect(settingsPolicy(disabled, scope()).revalidate(mandate)).toBe(false)
+  })
+  it('tells a ticket when its matched rule stops applying to its Source', () => {
+    const base = SettingsSchema.parse({ eval: { mode: 'auto' }, policy: { rules: [{ id: 'gl', name: 'GL', enabled: true, sources: ['gitlab'], instruction: 'GL work.' }],
+      sources: { gitlab: { allowed: [{ id: 'alice' }] } } } })
+    const moved = SettingsSchema.parse({ ...base, policy: { ...base.policy, rules: [{ ...base.policy.rules[0]!, sources: ['github'] }] } })
+    const ticket = { id: 't1', mandate: { strength: 'inferred', actor: { source: 'gitlab', id: 'alice' }, scope: '',
+      basis: { via: 'admission', source: 'gitlab', cell: 'listedUnaddressed', observation: { mode: 'auto' }, rules: ['gl'] } } } as unknown as Ticket
+    expect(policyEffects([ticket], base, moved, scope)).toEqual(new Map([['t1', { rules: [{ id: 'gl', name: 'GL', change: 'disabled' }] }]]))
   })
 })
 describe('policy effects', () => {

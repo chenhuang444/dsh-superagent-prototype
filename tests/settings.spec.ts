@@ -128,3 +128,25 @@ it('lists companion repository additions, changes and removals as readable setti
     store.close()
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
+
+it('records a rule\'s changed applicable Sources, treating a different order as the same set and none as every Source', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'settings-history-'))
+  try {
+    const store = new Store(join(directory, 'orchestrator.sqlite'))
+    const sources = new SourceRegistry(() => store.settings())
+    const record = { source: 'panel' as const, block: 'policy' as const, policyVersion: '', policyChanged: false, notified: [] }
+    const rule = (kinds?: string[]) => ({ id: 'review-fix', name: 'Review fixes', enabled: false, instruction: 'A review comment asks for a fix',
+      ...kinds ? { sources: kinds } : {} })
+    const save = (rules: unknown[]) => store.saveSettings(SettingsSchema.parse({ policy: { rules } }), record)
+    const latest = () => policyHistory(store, sources, '').items[0]!.changes
+    save([rule(['github', 'gitlab'])])
+    // Picking the same Sources in another order changes nothing; a rule without sources applies to every Source.
+    save([rule(['gitlab', 'github'])])
+    expect(latest()).toEqual([])
+    save([rule(['github', 'gitlab', 'gerrit'])])
+    expect(latest()).toEqual([{ code: 'ruleSources', name: 'Review fixes', from: 'gitlab github', to: 'github gitlab gerrit' }])
+    save([rule()])
+    expect(latest()).toEqual([{ code: 'ruleSources', name: 'Review fixes', from: 'github gitlab gerrit', to: '' }])
+    store.close()
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})

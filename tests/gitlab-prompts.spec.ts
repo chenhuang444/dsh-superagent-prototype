@@ -134,3 +134,18 @@ it('tells GitLab Sessions how to choose repositories and work in a requirement g
   expect(team.delivery).toContain('$DSH_SUPERAGENT_GROUP_DIR')
   expect(team.scope).toContain('requirement group')
 })
+
+it("tells GitLab Sessions how the rules that apply to a candidate's Source are judged and how a merged or closed ticket resumes", () => {
+  useForgeTexts('gitlab')
+  const parts = builtInParts('gitlab')
+  const admission = parts['runtime/admission']!.text
+  expect(admission).toContain('rules list')
+  expect(admission).toContain('resumes no ticket whose review merged or closed')
+  expect(admission).toContain('as that rule defines one')
+  expect(admission).not.toContain('addressed to the agent')
+  expect(parts['runtime/orchestrator']!.text).toContain('an unaddressed message resumes one only if its review did not merge or close')
+  expect(parts['runtime/subscriptions']!.text).toContain('a human\'s message there resumes the ticket under the same mandate before you see it if it addresses the agent or the ticket ended otherwise than by merge or close')
+  expect(parts['runtime/subscriptions']!.text).toContain('a merged or closed ticket\'s unaddressed message is no follow-up, assessed as an ordinary candidate')
+  expect(parts['runtime/dispatch']!.text).toContain('one whose review merged or closed that the message does not address')
+  expect(parts['runtime/work']!.text).toContain('an unaddressed one resumes no merged or closed ticket')
+})

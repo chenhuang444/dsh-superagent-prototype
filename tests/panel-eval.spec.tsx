@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
+import { DEFAULT_RULES } from '../src/policy.ts'
 import { usePanel, mount, remount, settle, all, find, tab, click, type, text, field } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
 
@@ -119,12 +120,14 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
-  // The button counts the default rules that are missing or differ: all six here.
-  await click(find(`${zh.defaultRules} 6`, '.dt-section-title button'))
+  // The button counts the default rules that are missing or differ: all eight here.
+  await click(find(`${zh.defaultRules} 8`, '.dt-section-title button'))
   const row = (id: string) => all('.dt-default').find(item => item.textContent?.includes(id))!
   // The fixture's copy rule shares the default's ID with its own name and condition; the others are not added.
   expect(row('copy').textContent).toContain('与默认不同：名称、接单条件')
   expect(row('research').textContent).toContain(zh.defaultRuleMissing)
+  expect(row('review-fix').textContent).toContain(zh.defaultRuleMissing)
+  expect(row('design-question').textContent).toContain(zh['ruleKind.answer'])
   await click(row('copy').querySelector('button')!)
   expect(row('copy').textContent).toContain(zh.defaultRuleSame)
   expect(row('copy').querySelector('button')).toBeNull()
@@ -138,12 +141,52 @@ it('adds a missing default rule and resets a rule with a default\'s ID to it, ke
     ['bug-triage', 'Bug triage', false, undefined, true]])
 })
 
+it('offers each installed Source as a rule\'s applicable Sources, keeps a kind no Source lists, and stores none as every Source', async () => {
+  server.settings = { ...server.settings, policy: { ...server.settings.policy,
+    rules: [{ id: 'copy', name: '文案修改', enabled: true, instruction: '修正明确的文案错误', sources: ['feishu', 'legacy-src'] }] } }
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await click(all('.dt-rule [data-disclosure-row]')[0]!)
+  const box = (label: string) => field<HTMLInputElement>(`${zh.ruleSources} · ${label}`)
+  // Every installed Source is offered; a kind no installed Source names stays visible and checked.
+  expect(all('.dt-rule input[type="checkbox"][aria-label]').map(input => input.getAttribute('aria-label')))
+    .toEqual([zh['source.feishu'], zh['source.github'], 'legacy-src'].map(label => `${zh.ruleSources} · ${label}`))
+  expect(box(zh['source.feishu']).checked).toBe(true)
+  expect(box(zh['source.github']).checked).toBe(false)
+  expect(box('legacy-src').checked).toBe(true)
+  await click(box(zh['source.github']))
+  await click(zh.save)
+  expect(server.settings.policy.rules[0]!.sources).toEqual(['feishu', 'github', 'legacy-src'])
+  // Unpicking every Source removes the field, so the rule applies to every Source again.
+  for (const label of [zh['source.feishu'], zh['source.github'], 'legacy-src']) await click(box(label))
+  await click(zh.save)
+  expect(server.settings.policy.rules[0]).not.toHaveProperty('sources')
+})
+
+it('resets a rule whose only difference is its applicable Sources to the default, keeping whether it is on', async () => {
+  const preset = DEFAULT_RULES.find(rule => rule.id === 'review-fix')!
+  server.settings = { ...server.settings, policy: { ...server.settings.policy, rules: [{ ...preset, enabled: true, sources: ['feishu'] }] } }
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await click(find(`${zh.defaultRules} 8`, '.dt-section-title button'))
+  const row = all('.dt-default').find(item => item.textContent?.includes('review-fix'))!
+  // Only the Sources differ, and the diff names them; resetting restores the default Sources but keeps the rule on.
+  expect(row.textContent).toContain(zh['defaultField.sources'])
+  expect(row.textContent).not.toContain(zh['defaultField.instruction'])
+  await click(row.querySelector('button')!)
+  await click(find(zh.close, '.dt-modal-footer button'))
+  await click(zh.save)
+  expect(server.settings.policy.rules[0]).toEqual({ ...preset, enabled: true })
+})
+
 it('marks a change rule\'s match as the request with a checkbox an answer rule does not show, and saves it', async () => {
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
   await click(all('.dt-rule .dt-disclosure-row, .dt-rule button').find(button => button.closest('.dt-rule') && !button.classList.contains('dt-switch'))!)
-  const box = () => document.querySelector<HTMLInputElement>('.dt-rule .dt-check input')
+  const box = () => all('.dt-rule .dt-check').find(label => label.textContent?.startsWith(zh.ruleMatchIsRequest))?.querySelector('input') ?? null
   expect(box()!.checked).toBe(false)
   await click(box()!)
   await click(zh.save)

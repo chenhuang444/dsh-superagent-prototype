@@ -254,6 +254,28 @@ describe('group ending', () => {
     expect(h.repo.groups.get(decision.groupId!)!.ended).toMatchObject({ outcome: 'completed' })
   })
 
+  it('reopens a group on an addressed message after its reviews merged, not on an unaddressed one', () => {
+    const h = harness()
+    const decision = accept(h, [target('web'), target('proto')])
+    const [webId, protoId] = idsOf(decision)
+    for (const [id, thread] of [[webId, 'web:mr:1'], [protoId, 'proto:mr:2']] as const) {
+      h.engine.bindThread(id, { source: 'gitlab', id: thread }, true)
+      h.reportReady(id)
+    }
+    h.engine.threadClosed({ source: 'gitlab', id: 'web:mr:1' }, 'merged', '2026-09-23T00:05:00.000Z')
+    h.engine.threadClosed({ source: 'gitlab', id: 'proto:mr:2' }, 'merged', '2026-09-23T00:10:00.000Z')
+    expect(h.repo.groups.get(decision.groupId!)!.ended).toMatchObject({ outcome: 'merged' })
+    // An unaddressed message on the source thread neither reaches the primary ticket nor reopens the group; it waits for Eval.
+    h.engine.receive(trigger('2', { text: 'one more thing' }))
+    expect(h.repo.tickets.get(webId)!.ended).toMatchObject({ outcome: 'merged' })
+    expect(h.repo.groups.get(decision.groupId!)!.ended).toBeDefined()
+    expect(h.repo.threads.get('chat:t1')!.pending).toEqual(['2'])
+    // An addressed message resumes the primary ticket and reopens the group.
+    h.tick(1); h.engine.receive(trigger('3', { text: 'agent: one more thing', addressed: 'mention' }))
+    expect(h.repo.tickets.get(webId)!.ended).toBeUndefined()
+    expect(h.repo.groups.get(decision.groupId!)!.ended).toBeUndefined()
+    expect(h.repo.tickets.get(protoId)!.ended).toBeDefined()
+  })
   it('ends a ready ticket whose review closes even when a peer ending event arrived after its report', () => {
     const h = harness()
     const decision = accept(h, [target('web'), target('proto')])

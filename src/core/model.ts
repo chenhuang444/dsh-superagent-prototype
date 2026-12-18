@@ -88,11 +88,12 @@ export interface FollowupRecords {
 /**
  * The tickets whose worker decides a person's follow-up: those it reached on their own Threads that can still decide it
  * and did not hand it back. A ticket can while it is live, also once a person dropped its Subscription to the Thread, and
- * while it is ended, not by a person, with the Trigger waiting to resume it. None once a person sent it to Eval, or while
- * an Eval holds it, which an earlier version may have queued. While a ticket owns it, the message goes to no Eval, and the
- * main Session may only stop the work on it.
+ * while it is ended, not by a person, with the Trigger waiting to resume it; a Ticket whose review merged or closed needs
+ * the Trigger to address the agent (see `resumesTicket`). None once a person sent it to Eval, or while an Eval holds it,
+ * which an earlier version may have queued. While a ticket owns it, the message goes to no Eval, and the main Session may
+ * only stop the work on it.
  */
-export function followupOwners(trigger: Pick<Trigger, 'id' | 'human' | 'threads'>, records: FollowupRecords): string[] {
+export function followupOwners(trigger: Pick<Trigger, 'id' | 'human' | 'threads' | 'addressed'>, records: FollowupRecords): string[] {
   if (!trigger.human) return []
   const disposition = records.triggers.disposition(trigger.id)
   if (!disposition || disposition.requeued) return []
@@ -102,7 +103,7 @@ export function followupOwners(trigger: Pick<Trigger, 'id' | 'human' | 'threads'
   if (!reached.length || records.threads.get(threadKey(trigger.threads[0]!))?.evaluating?.triggerIds.includes(trigger.id)) return []
   return reached.filter(id => {
     const ticket = records.tickets.get(id)
-    return !!ticket && (liveTicket(ticket) || (ticket.ended?.by !== 'human'
+    return !!ticket && (liveTicket(ticket) || (resumesTicket(ticket, trigger)
       && ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === trigger.id && ticket.undelivered.includes(input.id))))
   })
 }
@@ -395,6 +396,17 @@ export const ticketRepoId = (ticket: Pick<Ticket, 'execution'>): string => ticke
 export const ticketRepoRole = (ticket: Pick<Ticket, 'execution'>): RepoRole => ticket.execution?.role ?? 'change'
 /** Whether a ticket is open: it has not ended. */
 export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.ended
+/** Whether a Ticket's review ended merged or closed; unaddressed messages do not resume such a Ticket. */
+export const reviewClosed = (ticket: Pick<Ticket, 'ended'>): boolean =>
+  ticket.ended?.outcome === 'merged' || ticket.ended?.outcome === 'closed'
+/**
+ * Whether a human message may resume an ended Ticket under its unchanged Mandate: an addressed message resumes any Ticket
+ * that ended by itself, while an unaddressed one leaves a Ticket whose review merged or closed to the admission table.
+ */
+export function resumesTicket(ticket: Pick<Ticket, 'ended'>, trigger: Pick<Trigger, 'human' | 'addressed'>): boolean {
+  if (!ticket.ended || ticket.ended.by === 'human' || !trigger.human) return false
+  return !!trigger.addressed || !reviewClosed(ticket)
+}
 /** How a ticket ended. */
 export const ticketOutcome = (ticket: Pick<Ticket, 'ended'>): TicketOutcome | undefined => ticket.ended?.outcome
 export const runningAssignment = (ticket: Ticket): Assignment | undefined => ticket.assignments.find(assignment => assignment.state === 'running')

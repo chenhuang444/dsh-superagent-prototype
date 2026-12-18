@@ -125,10 +125,16 @@ export function ModelField({ value, onChange }: { id: string; value: RoleModel; 
 }
 
 type HistoryChange = NonNullable<HistoryView['items'][number]['changes']>[number]
+/** A Rule's Sources in history, localized; no Source picked means the rule applies to every Source. */
+function ruleSourcesText(t: T, value: unknown): string {
+  const kinds = String(value ?? '').split(/[\s,]+/).filter(Boolean)
+  return kinds.length ? kinds.map(kind => valueLabel(t, 'source', kind)).join(t('listSeparator')) : t('ruleSourcesAll')
+}
 function changeText(t: T, change: HistoryChange, sources: SourceView[]): string {
   const source = sources.find(item => item.id === change.source)
   const field = (change.part ? source?.policy?.fields : source?.fields)?.find(item => item.key === change.field)
-  const shown = (value: unknown) => value === undefined || value === null || value === '' ? t('unsetValue') : typeof value === 'boolean'
+  const shown = (value: unknown) => change.code === 'ruleSources' ? ruleSourcesText(t, value)
+    : value === undefined || value === null || value === '' ? t('unsetValue') : typeof value === 'boolean'
     ? t(value ? 'yes' : 'no')
     : change.code === 'mode' ? valueLabel(t, 'mode', String(value)) : String(value)
   return t(`change.${change.code}`,

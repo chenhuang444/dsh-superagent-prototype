@@ -6,7 +6,7 @@ import { mainAdmissionPolicy } from '../src/app/context.ts'
 import { repositoriesPayload, resolveRepos, sourceRepoOf } from '../src/app/repos.ts'
 import { Engine, MemoryRepositories, type Executor, type Policy, type Trigger } from '../src/core/index.ts'
 import type { Commands } from '../src/infra/commands.ts'
-import { SettingsSchema } from '../src/policy.ts'
+import { SettingsSchema, type Rule } from '../src/policy.ts'
 import type { Deployment } from '../src/deployment.ts'
 import { testDeployment, testGitlabDeployment, testMultiRepoDeployment, testRepo } from './fixtures/deployment.ts'
 import { deferred } from './fixtures/async.ts'
@@ -16,9 +16,9 @@ import '../src/forge/gitlab.ts'
 
 /** Assessor fixture backed by in-memory repositories and fake GitHub Issue and file reads. */
 function setup(strength: 'explicit' | 'inferred' = 'inferred', bodies = Array.from({ length: 5 }, (_, i) => `comment ${i}`),
-  threadContext?: AssessorHost['threadContext'], options: { deployment?: Deployment; mode?: 'auto' | 'observe' } = {}) {
+  threadContext?: AssessorHost['threadContext'], options: { deployment?: Deployment; mode?: 'auto' | 'observe'; rules?: Rule[] } = {}) {
   const deployment = options.deployment ?? testDeployment()
-  const settings = () => SettingsSchema.parse({ eval: { mode: options.mode ?? 'observe' } })
+  const settings = () => SettingsSchema.parse({ ...options.rules ? { policy: { rules: options.rules } } : {}, eval: { mode: options.mode ?? 'observe' } })
   const comments = bodies.map((body, i) => ({ id: i, html_url: `https://github.com/acme/widgets/issues/1#c${i}`,
     user: { login: 'bob' }, created_at: '2026-09-09T00:00:00Z', body }))
   const gate = { issue: undefined as Promise<void> | undefined }
@@ -197,6 +197,47 @@ it('lets the main Session read on from the cursor its loaded window ends with, a
   s2.engine.receive(long); s2.engine.receive({ ...issue(3), threads: issue(1).threads }); s2.engine.evaluateDue()
   const other = await s2.assessor.context('issue-3', signal) as { batch: Record<string, unknown>[] }
   expect(other.batch).toEqual([expect.objectContaining({ trigger_id: 'long', chars: long.text.length, read: 'trigger/long' })])
+})
+
+it('names in the payload the enabled rules that apply to the candidate\'s Source', async () => {
+  const rules: Rule[] = [
+    { id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
+    { id: 'review-fix', name: 'Review fixes', enabled: true, sources: ['github', 'gitlab', 'gerrit'], instruction: 'Fix review comments.' },
+    { id: 'chat-rule', name: 'Chat', enabled: true, sources: ['feishu'], instruction: 'Answer in chat.' },
+    { id: 'design-question', name: 'Design questions', enabled: false, kind: 'answer', sources: ['github'], instruction: 'Answer design questions.' },
+  ]
+  const s = setup('inferred', undefined, undefined, { rules })
+  s.engine.receive(issue(1)); s.engine.evaluateDue()
+  expect(await s.assessor.context('issue-1', signal)).toMatchObject({ rules: ['copy', 'review-fix'] })
+  const chat = { ...issue(2), id: 'chat-2', source: 'feishu', threads: [{ source: 'feishu', id: 'f2' }], meta: {} }
+  s.engine.receive(chat); s.engine.evaluateDue()
+  expect(await s.assessor.context('chat-2', signal)).toMatchObject({ rules: ['copy', 'chat-rule'] })
+})
+
+it('checks an assessment against the rules that apply to the candidate\'s Source', async () => {
+  const rules: Rule[] = [
+    { id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
+    { id: 'review-fix', name: 'Review fixes', enabled: true, sources: ['github'], instruction: 'Fix review comments.' },
+  ]
+  const base = { title: 'Fix', scope: 'small', reason: 'asked', intent_evidence: 'quote', worktree_name: 'fix-thing',
+    direction: { implementation_requested: true, target_basis: 'specified' as const, requires_design_decision: false, evidence: 'asked' } }
+  // A GitHub candidate is judged on copy and review-fix.
+  const github = setup('inferred', undefined, undefined, { rules, mode: 'auto' })
+  github.engine.receive(issue(1)); github.engine.evaluateDue()
+  await expect(github.tools.orchestrator_eval_decide!({ trigger_id: 'issue-1', decision: 'accept', ...base,
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }] }, signal)).rejects.toThrow('Exactly one assessment for every enabled rule')
+  expect(await github.tools.orchestrator_eval_decide!({ trigger_id: 'issue-1', decision: 'accept', ...base,
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }, { rule_id: 'review-fix', matched: false, reason: 'no comment' }] }, signal))
+    .toMatchObject({ state: 'accept' })
+  // A Feishu candidate is judged on copy alone: the GitHub-only rule is neither required nor allowed.
+  const chat = setup('inferred', undefined, undefined, { rules, mode: 'auto' })
+  const trigger = { ...issue(2), id: 'chat-2', source: 'feishu', threads: [{ source: 'feishu', id: 'f2' }], meta: {} }
+  chat.engine.receive(trigger); chat.engine.evaluateDue()
+  await expect(chat.tools.orchestrator_eval_decide!({ trigger_id: 'chat-2', decision: 'accept', ...base,
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }, { rule_id: 'review-fix', matched: false, reason: 'no' }] }, signal))
+    .rejects.toThrow('Exactly one assessment for every enabled rule')
+  expect(await chat.tools.orchestrator_eval_decide!({ trigger_id: 'chat-2', decision: 'accept', ...base,
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }] }, signal)).toMatchObject({ state: 'accept' })
 })
 
 /** A GitLab Trigger of an Issue in `repo` (`main` has no repo id in its meta, as the Source records it). */

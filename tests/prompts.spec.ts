@@ -70,6 +70,27 @@ it('reads a prompt file whatever its line ends and blank lines, and names a miss
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
+it("tells the main Session how rules apply to a candidate's Source and how a merged or closed ticket resumes", () => {
+  // The main Session judges the enabled rules that apply to the candidate's Source, as orchestrator_eval lists them.
+  expect(mainAdmissionPolicy).toContain('rules list')
+  expect(mainAdmissionPolicy).toContain('resumes no ticket whose review merged or closed')
+  expect(mainAdmissionPolicy).toContain('as that rule defines one')
+  expect(mainAdmissionPolicy).not.toContain('addressed to the agent')
+  // A person's message resumes an ended ticket; an unaddressed one does not resume a ticket whose review merged or closed.
+  expect(masterPrompt).toContain('an unaddressed message resumes one only if its review did not merge or close')
+  expect(guides.subscriptions).toContain('a human\'s message there resumes the ticket under the same mandate before you see it if it addresses the agent or the ticket ended otherwise than by merge or close')
+  expect(guides.subscriptions).toContain('a merged or closed ticket\'s unaddressed message is no follow-up, assessed as an ordinary candidate')
+  expect(guides.dispatch).toContain('one whose review merged or closed that the message does not address')
+  expect(guides.work).toContain('an unaddressed one resumes no merged or closed ticket')
+  // The Policy section keeps its format and names no Source scope, so one code host's prompt names no other forge.
+  const settings = SettingsSchema.parse({ policy: { rules: [{ id: 'gl', name: 'GL', enabled: true, sources: ['gitlab'], instruction: 'Fix it.' },
+    { id: 'off', name: 'Off', enabled: false, sources: ['feishu'], instruction: 'Off.' }] } })
+  const section = policySection(settings).text
+  expect(section).toContain('- GL (gl): Fix it.')
+  expect(section).not.toContain('gitlab')
+  expect(section).not.toContain('feishu')
+})
+
 it('leaves the UI before-and-after evidence to the delivery requirements, which a team can change', () => {
   const config = { ...defaultPrompts(), delivery: 'Only capture the finished screen.' }
   for (const role of ['orchestrator', 'worker'] as const) expect(composePrompt(config, role)).not.toContain('Before and After visual evidence')

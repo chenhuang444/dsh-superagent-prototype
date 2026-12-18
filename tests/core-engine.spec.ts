@@ -328,6 +328,66 @@ describe('resume and stop', () => {
     expect(subject).toMatchObject({ assignments: [expect.anything(), expect.objectContaining({ state: 'pending' })] })
     expect(subject).not.toHaveProperty('ended')
   })
+  it('resumes a ticket whose review merged or closed only on an addressed message, and sends an unaddressed one to Eval', async () => {
+    for (const outcome of ['merged', 'closed'] as const) {
+      const h = harness()
+      const ticketId = accepted(h).ticketId!
+      h.engine.bindThread(ticketId, { source: 'gh', id: 'pr-9' }, true)
+      h.engine.threadClosed({ source: 'gh', id: 'pr-9' }, outcome, '2026-09-23T00:00:01Z')
+      expect(h.repo.tickets.get(ticketId)!.ended).toMatchObject({ outcome })
+      // An unaddressed message neither reaches nor resumes the ticket: it waits for Eval as an ordinary candidate.
+      h.tick(1); h.engine.receive(trigger('2', { actor: guest, threads: [{ source: 'gh', id: 'pr-9' }] }))
+      expect(h.repo.tickets.get(ticketId)).toMatchObject({ ended: { outcome }, inputs: [] })
+      expect(h.repo.triggers.disposition('2')?.fanout).toEqual([])
+      expect(h.repo.threads.get('gh:pr-9')!.pending).toEqual(['2'])
+      // Attaching it to the ticket is refused: new work needs an accept.
+      expect(() => h.engine.attach(ticketId, '2')).toThrow(new UserError('reviewClosedUnaddressed'))
+      // An addressed message resumes the ticket under its unchanged mandate, without a Decision.
+      h.tick(1); h.engine.receive(trigger('3', { actor: guest, addressed: 'mention', threads: [{ source: 'gh', id: 'pr-9' }] }))
+      expect(h.repo.tickets.get(ticketId)!.ended).toBeUndefined()
+      expect(h.repo.tickets.get(ticketId)!.inputs.map(input => input.kind)).toEqual(['trigger', 'resumed'])
+      expect(h.executor.start).toHaveBeenCalledTimes(2)
+    }
+  })
+  it('does not resume a merged ticket an earlier version left with an unaddressed message waiting', async () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'pr-9' }, true)
+    h.engine.threadClosed({ source: 'gh', id: 'pr-9' }, 'merged', '2026-09-23T00:00:01Z')
+    h.engine.receive(trigger('2', { actor: guest, threads: [{ source: 'chat', id: 'elsewhere' }] }))
+    const stored = h.repo.tickets.get(ticketId)!
+    const input = { id: 'waiting', kind: 'trigger' as const, triggerId: '2', at: stored.updatedAt, human: true as const }
+    h.repo.tickets.save({ ...stored, inputs: [...stored.inputs, input], undelivered: ['waiting'] })
+    h.pump()
+    expect(h.repo.tickets.get(ticketId)!.ended).toMatchObject({ outcome: 'merged' })
+    expect(h.repo.tickets.get(ticketId)!.inputs.map(item => item.kind)).not.toContain('resumed')
+    // An addressed message attached to the merged ticket resumes it under its unchanged mandate.
+    const other = harness()
+    const otherId = accepted(other).ticketId!
+    other.engine.bindThread(otherId, { source: 'gh', id: 'pr-9' }, true)
+    other.engine.threadClosed({ source: 'gh', id: 'pr-9' }, 'merged', '2026-09-23T00:00:01Z')
+    other.tick(1); other.engine.receive(trigger('3', { actor: guest, addressed: 'mention', threads: [{ source: 'chat', id: 'elsewhere' }] }))
+    other.engine.attach(otherId, '3')
+    expect(other.repo.tickets.get(otherId)!.ended).toBeUndefined()
+    expect(other.repo.tickets.get(otherId)!.inputs.map(item => item.kind)).toContain('resumed')
+  })
+  it('resumes a merged ticket on the first waiting message that addresses the agent when a legacy unaddressed one waits ahead of it', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.bindThread(ticketId, { source: 'gh', id: 'pr-9' }, true)
+    h.engine.threadClosed({ source: 'gh', id: 'pr-9' }, 'merged', '2026-09-23T00:00:01Z')
+    // An earlier version left an unaddressed message waiting; an addressed one then arrives on the ticket's own thread.
+    h.tick(1); h.engine.receive(trigger('2', { actor: guest, threads: [{ source: 'chat', id: 'elsewhere' }] }))
+    const stored = h.repo.tickets.get(ticketId)!
+    h.repo.tickets.save({ ...stored, inputs: [...stored.inputs, { id: 'waiting', kind: 'trigger', triggerId: '2', at: stored.updatedAt, human: true }],
+      undelivered: ['waiting'] })
+    h.tick(1); h.engine.receive(trigger('3', { actor: guest, addressed: 'mention' }))
+    const ticket = h.repo.tickets.get(ticketId)!
+    expect(ticket.ended).toBeUndefined()
+    expect(ticket.inputs.find(input => input.kind === 'resumed')).toMatchObject({ triggerId: '3' })
+    // The legacy unaddressed message stays a waiting Input, delivered with the resumed assignment.
+    expect(ticket.undelivered).toEqual(expect.arrayContaining(['waiting']))
+  })
   it('keeps a ticket a person stopped ended: the stop withdrew its mandate', async () => {
     const h = harness()
     const ticketId = await ended(h, 'human')
@@ -1058,8 +1118,8 @@ describe('ticket commands', () => {
     h.engine.bindThread(ticketId, { source: 'gh', id: 'pr-7' }, true)
     h.engine.threadClosed({ source: 'gh', id: 'pr-7' }, 'merged', '2026-09-23T00:00:00Z')
     expect(h.repo.tickets.get(ticketId)!.ended).toMatchObject({ outcome: 'merged' })
-    // A person's comment resumes it; its ready report ends it again as its own PR did, though the one it started from is open.
-    h.tick(10); h.engine.receive(trigger('2', { threads: [{ source: 'gh', id: 'pr-5' }] })); h.settle()
+    // A person's addressed comment resumes it; its ready report ends it again as its own PR did, though the one it started from is open.
+    h.tick(10); h.engine.receive(trigger('2', { addressed: 'mention', threads: [{ source: 'gh', id: 'pr-5' }] })); h.settle()
     expect(h.repo.tickets.get(ticketId)).not.toHaveProperty('ended')
     h.engine.report(ticketId, { state: 'ready', summary: 'Answered' })
     expect(h.repo.tickets.get(ticketId)!.ended).toMatchObject({ outcome: 'merged' })

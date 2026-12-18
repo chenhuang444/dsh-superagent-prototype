@@ -159,9 +159,11 @@ it('renders the Gerrit Source\'s fields and identity choices from its kind', asy
   await mount()
   const card = () => document.getElementById('dt-source-gerrit')!
   expect(card().querySelector('.dt-card-title')?.textContent).toBe('Gerrit')
-  // Text and select fields show the labels their kind declares; the companion repositories stay a rows field, and the advanced tunables fold away.
-  const fields = gerritKind.fields.filter(field => field.type !== 'rows' && !field.advanced)
+  // Text and select fields show the labels their kind declares; switches are switch rows, the companion repositories stay a rows field, and the advanced tunables fold away.
+  const fields = gerritKind.fields.filter(field => field.type !== 'rows' && field.type !== 'switch' && !field.advanced)
   expect([...card().querySelectorAll('label')].map(label => label.textContent)).toEqual(fields.map(field => field.label.zh))
+  const switches = gerritKind.fields.filter(field => field.type === 'switch' && !field.advanced)
+  expect([...card().querySelectorAll('.dt-switch-row')].map(row => row.textContent)).toEqual(switches.map(field => field.label.zh))
   const fieldOf = (key: string) => gerritKind.fields.find(field => field.key === key)!
   expect(card().textContent).toContain(fieldOf('repos').label.zh)
   expect(card().textContent).not.toContain(fieldOf('pollSeconds').label.zh)
@@ -177,6 +179,12 @@ it('renders the Gerrit Source\'s fields and identity choices from its kind', asy
     .toEqual(identity.options.map(option => [option.label.zh, String(option.value === 'dedicated')]))
   // The saved trigger default shows in its text field.
   expect(control('trigger')).toHaveProperty('value', 'agent')
+  // The receive switch starts off and saves with the Source.
+  const receive = card().querySelector<HTMLElement>('.dt-switch-row [role="switch"]')!
+  expect(receive.getAttribute('aria-checked')).toBe('false')
+  await click(receive)
+  await act(async () => { card().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
+  expect(server.settings.sources.gerrit!.config).toMatchObject({ observeComments: true })
   await click([...card().querySelectorAll<HTMLElement>('[data-disclosure-row]')].find(row => row.textContent?.includes('高级'))!)
   expect(card().textContent).toContain(fieldOf('pollSeconds').label.zh)
 })

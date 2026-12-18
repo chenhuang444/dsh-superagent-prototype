@@ -5,7 +5,7 @@
 import { LIMITS } from './limits.ts'
 import { z } from 'zod'
 import { ADMISSION_DEFAULTS, type Admission, type AdmissionCell, type AdmissionRow } from './admission.ts'
-import { key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffect, type RepoTarget, type SourceScope, type Strength, type Thread, type Ticket,
+import { key, reviewClosed, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffect, type RepoTarget, type SourceScope, type Strength, type Thread, type Ticket,
   type Trigger, type ActorRef, type GateResult } from './core/index.ts'
 import { nameMatches, sameName } from './infra/text.ts'
 import { PROTECTED_COMMANDS } from './infra/environment.ts'
@@ -39,13 +39,13 @@ export interface Assessment {
   repos?: RepoTarget[]
 }
 /**
- * Validate an assessment against enabled rules and convert it into an engine `AssessmentOutcome`.
+ * Validate an assessment against the enabled rules that apply to `source` and convert it into an engine `AssessmentOutcome`.
  * Acceptance requires a settled direction, at least one matched enabled rule, and `intent_evidence`, and accepts an
  * inferred candidate only in `auto` mode (otherwise recording it as `would_accept`).
- * @throws when `rule_assessments` does not cover every enabled rule exactly once, or an accept omits `intent_evidence`.
+ * @throws when `rule_assessments` does not cover every applicable enabled rule exactly once, or an accept omits `intent_evidence`.
  */
-export function assessmentOutcome(assessment: Assessment, settings: Pick<Settings, 'policy' | 'eval'>, strength: Strength): AssessmentOutcome {
-  const enabled = settings.policy.rules.filter(rule => rule.enabled)
+export function assessmentOutcome(assessment: Assessment, settings: Pick<Settings, 'policy' | 'eval'>, strength: Strength, source?: string): AssessmentOutcome {
+  const enabled = enabledRules(settings, source)
   const judged = assessment.rule_assessments
   const ids = new Set(judged.map(item => item.rule_id))
   if (judged.length !== enabled.length || ids.size !== judged.length || enabled.some(rule => !ids.has(rule.id))) {
@@ -86,6 +86,9 @@ export const DEFAULT_RULES: Rule[] = [
   { id: 'research', name: 'Questions and research', enabled: false, kind: 'answer' as const, instruction: 'Someone addresses the agent with a concrete question about this project that reading its code, history or documents can answer: how something works, whether a change is feasible and what it would take, or which approach fits better, such as whether an RPC can take an optional parameter. Accept it to research and answer: read the relevant code, judge feasibility, name the files, interfaces and callers involved, compare the options with their trade-offs and risks, and recommend one. Change no code. Ignore chat, opinions and questions about other products.' },
   // Off by default: a team that watches a bug tracker turns it on to have each new bug looked into without anyone asking.
   { id: 'bug-triage', name: 'Bug triage', enabled: false, matchIsRequest: true, instruction: 'A new bug report about this project that enters a watched scope, filed by someone else, such as a bug work item entering a watched Feishu Project view. Filing it is the request to investigate; the expected behavior is the one the report states, or the correct behavior it implies, such as not freezing or crashing. Accept it to investigate: read the report, its comments, attachments and linked requirement, find the likely cause with the logs, error tracking and code search available, and reply once on the report with a short conclusion: cause, evidence and suggested fix, or what is missing to reproduce it. Do not change the report\'s fields or state. Open a pull or merge request only when the fix is small and clear; otherwise propose it in the reply. Ignore reports that are not bugs, and bugs whose expected behavior is left to a product decision.' },
+  // Off by default: a team that wants comments on its code reviews assessed turns them on; they apply only to code-host Sources.
+  { id: 'review-fix', name: 'Review fixes', enabled: false, sources: ['github', 'gitlab', 'gerrit'], instruction: 'A code review comment on this project\'s change asks for a specific modification to the code and states or implies a settled expected result, such as fixing a defect it identifies, renaming or extracting a named element, adding a missing test case, or aligning with an established project standard. Accept only a clearly separable, small internal change. Ignore approvals, praise, vague complaints, design preferences, open design debates, pure questions, comments meant for another person, and comments on a project this deployment does not work on. If the target or scope is unsettled, observe only: no acknowledgement, worker or unsolicited question.' },
+  { id: 'design-question', name: 'Design questions', enabled: false, kind: 'answer' as const, sources: ['github', 'gitlab', 'gerrit'], instruction: 'A concrete question raised in a code review discussion about this project\'s code, behavior, design or feasibility that reading its code, history or documents can answer: why something is written a certain way, whether an approach fits better, what a change would affect, or what its trade-offs are. Accept it to research and answer: read the relevant code and history, name the files, interfaces and callers involved, compare the options with their trade-offs and risks, and recommend one. Change no code. Ignore rhetorical questions, opinion polls, product decisions, questions about other products, and questions the discussion already answers.' },
 ]
 /**
  * An assessment rule; its instruction may also specify PR reviewers and whether to wait for their approval. `kind` `answer`
@@ -94,8 +97,16 @@ export const DEFAULT_RULES: Rule[] = [
  */
 export const RuleSchema = z.object({ id: RuleIdSchema, name: z.string().trim().min(1).max(LIMITS.ruleName), enabled: z.boolean(),
   kind: z.enum(['change', 'answer']).optional(), matchIsRequest: z.boolean().optional(),
+  /** The Source kinds this rule applies to; omitted, it applies to every Source. */
+  sources: z.array(z.string().regex(/^[a-z][a-z0-9-]*$/)).min(1).refine(sources => new Set(sources).size === sources.length, 'Duplicate rule sources').optional(),
   instruction: z.string().trim().min(1).max(LIMITS.ruleInstruction) }).strict()
 export type Rule = z.infer<typeof RuleSchema>
+/** Whether a rule applies to `source`: a rule without `sources`, or a Trigger without a Source, matches every Source; otherwise the rule must name `source`. */
+export const ruleApplies = (rule: Pick<Rule, 'sources'>, source?: string): boolean =>
+  !rule.sources?.length || !source || rule.sources.includes(source)
+/** The enabled rules that apply to `source`, in configured order. */
+export const enabledRules = (settings: Pick<Settings, 'policy'>, source?: string): Rule[] =>
+  settings.policy.rules.filter(rule => rule.enabled && ruleApplies(rule, source))
 export const RoleModelSchema = z.object({ provider: z.string().trim().min(1), model: z.string().trim().min(1), reasoningEffort: z.string().trim().min(1).optional() }).strict()
 export type RoleModel = z.infer<typeof RoleModelSchema>
 
@@ -199,10 +210,12 @@ export function policyEffects(tickets: readonly Ticket[], old: Settings, now: Se
   const before = settingsPolicy(old, scope(old)), after = settingsPolicy(now, scope(now))
   const effects = new Map<string, PolicyEffect>()
   for (const ticket of tickets) {
+    const source = ticket.mandate.basis.source ?? ticket.mandate.actor.source
     const rules = (ticket.mandate.basis.rules ?? []).flatMap((id): NonNullable<PolicyEffect['rules']> => {
       const was = old.policy.rules.find(rule => rule.id === id), is = now.policy.rules.find(rule => rule.id === id)
-      if (!is?.enabled) return was?.enabled ? [{ id, name: was.name, change: 'disabled' }] : []
-      return JSON.stringify(was) === JSON.stringify(is) ? [] : [{ id, name: is.name, change: 'changed', instruction: is.instruction }]
+      const held = !!was?.enabled && ruleApplies(was, source), holds = !!is?.enabled && ruleApplies(is, source)
+      if (!holds) return held ? [{ id, name: was!.name, change: 'disabled' }] : []
+      return held && JSON.stringify(was) === JSON.stringify(is) ? [] : [{ id, name: is!.name, change: 'changed', instruction: is!.instruction }]
     })
     const effect: PolicyEffect = rules.length ? { rules } : {}
     if (before.revalidate(ticket.mandate) && !after.revalidate(ticket.mandate)) {
@@ -255,21 +268,29 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const basis = { ...recorded, via: 'admission' as const, cell, ...trigger.addressed ? { addressed: trigger.addressed } : {} }
       // Check explicit admission cells before thread follow-ups so a thread's tickets never weaken an explicit request to a follow-up.
       if (admission === 'explicit') return { admissible: true, strength: 'explicit', basis }
+      // An unaddressed message is no follow-up on a Thread whose own tickets all ended merged or closed: the admission table
+      // decides it. Tickets that only follow the Thread for context lend no follow-up strength of their own either.
+      const active = tickets.filter(ticket => !thread.context?.includes(ticket.id))
+      const grantsFollowup = participating(thread, tickets)
+        && (!!trigger.addressed || active.length === 0 || active.some(ticket => !ticket.ended || !reviewClosed(ticket)))
       // Direct-message threads belong to one sender (no follow-up for others), and inferred follow-ups require an accept mode other than off (when off, the table decides).
-      if (!(trigger.addressed === 'direct' && !allowed) && (allowed || mode !== 'off') && participating(thread, tickets)) {
+      if (!(trigger.addressed === 'direct' && !allowed) && (allowed || mode !== 'off') && grantsFollowup) {
         return { admissible: true, strength: allowed ? 'explicit' : 'inferred', basis: { ...recorded, via: 'followup' } }
       }
       if (admission === 'inferred' && mode !== 'off') return { admissible: true, strength: 'inferred', basis: { ...basis, observation: { mode } } }
       return { admissible: false, reason: !allowed ? 'not_a_member' : receivable && admission === 'ignore' ? 'admission_ignored' : 'no_mention' }
     },
-    admitsInferred: rules => mode === 'auto' && rules.length > 0 && rules.every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id)),
+    admitsInferred: (rules, source) => mode === 'auto' && rules.length > 0
+      && rules.every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id && ruleApplies(rule, source))),
     revalidate(mandate: Mandate) {
       // Revalidation rules follow docs/002 (Eval path; Resume revalidates).
       const { basis } = mandate
       const { source } = basis
       const current = source && basis.scope ? listened(sources, source, basis.scope) : undefined
       if (current && !current.listened) return false
-      const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id))
+      // An inferred Mandate's rules must still be enabled and apply to the Source it was accepted on.
+      const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id
+        && ruleApplies(rule, source ?? mandate.actor.source)))
       // Explicit follow-ups remain valid; inferred follow-ups require auto mode and enabled matched rules.
       if (basis.via === 'followup') return mandate.strength === 'explicit' || (mode === 'auto' && rulesOn(basis.rules))
       // A bot's candidate holds only while the bot remains on its Source's bot list and passes the observation checks below.

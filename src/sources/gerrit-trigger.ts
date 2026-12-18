@@ -8,8 +8,11 @@
  * message addresses the agent only by the trigger word and a colon at a line start (after any mentions), and mentioning the
  * operator reaches the person, not the agent.
  *
- * Only human, non-agent, explicitly addressed messages and comments become Triggers; pure votes, label changes, system
- * messages and ordinary comments never wake the agent (their change state is still observed).
+ * Only human, non-agent change messages and inline comments become Triggers. With `observeComments` off only explicitly
+ * addressed ones do; with it on, ordinary human comments and change messages also become inferred candidates (or
+ * follow-ups), except pure votes and review summaries, system messages, and under `personal` comments that only ask the
+ * operator unless the agent has joined the change. Pure votes, label changes and system messages never wake the agent
+ * (their change state is still observed).
  */
 import { z } from 'zod'
 import { key, type ChannelRef, type Trigger } from '../core/index.ts'
@@ -154,12 +157,10 @@ export function isHuman(author: MaybeActor, tag: string | null | undefined): boo
 }
 
 /**
- * True when `text` addresses the agent: with `personal` a line starts with the trigger word and a colon (after any
- * mentions, outside quotes and code); with `dedicated` the text (outside code and quotes) mentions `@<login>`, `@<email>` or
- * the pseudonymized `<GERRIT_ACCOUNT_<id>>` template, in any case and at a word boundary.
+ * True when `text` mentions the account by its `@<login>`, one of its `@<email>` addresses or the pseudonymized
+ * `<GERRIT_ACCOUNT_<id>>` template, in any case and at a word boundary, outside code and quotes.
  */
-export function addressesAgent(text: string, agent: GerritIdentity): boolean {
-  if (agent.identity === 'personal') return summons(ownWords(text), agent.trigger)
+export function mentionsAccount(text: string, agent: GerritIdentity): boolean {
   const words = ownWords(text)
   if (agent.login) {
     if (new RegExp(`(?<![\\w@.-])@${escapeRegExp(agent.login)}(?![A-Za-z0-9_-]|\\.\\w)`, 'i').test(words)) return true
@@ -167,7 +168,74 @@ export function addressesAgent(text: string, agent: GerritIdentity): boolean {
   for (const email of new Set([agent.email, ...(agent.emails ?? [])].filter(Boolean))) {
     if (new RegExp(`(?<![\\w@.-])@${escapeRegExp(email)}(?![A-Za-z0-9_-])`, 'i').test(words)) return true
   }
-  return new RegExp(`(?<![A-Za-z0-9_])<GERRIT_ACCOUNT_${agent.accountId}>(?![A-Za-z0-9_])`, 'i').test(words)
+  return agent.accountId != null && new RegExp(`(?<![A-Za-z0-9_])<GERRIT_ACCOUNT_${agent.accountId}>(?![A-Za-z0-9_])`, 'i').test(words)
+}
+/**
+ * Gerrit payloads may render mentions as account templates or full email addresses; both count as the mentions a personal
+ * trigger line may follow. `summons` only knows `@name` mentions, so rewrite these forms before matching.
+ */
+const gerritMentions = (text: string): string => text.replace(/<GERRIT_ACCOUNT_\d+>/gi, '@account')
+  .replace(/@[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+/g, '@account')
+/**
+ * True when `text` addresses the agent: with `personal` a line starts with the trigger word and a colon (after any
+ * mentions, outside quotes and code); with `dedicated` the text (outside code and quotes) mentions `@<login>`, `@<email>` or
+ * the pseudonymized `<GERRIT_ACCOUNT_<id>>` template, in any case and at a word boundary.
+ */
+export function addressesAgent(text: string, agent: GerritIdentity): boolean {
+  return agent.identity === 'personal' ? summons(ownWords(text), agent.trigger, gerritMentions) : mentionsAccount(text, agent)
+}
+/**
+ * True when, under `personal`, a comment only asks the operator as a person: it mentions the operator's account and does not
+ * address the agent. Such a comment is kept for the person unless the agent has joined the change.
+ */
+export function forOwnerOnly(text: string, agent: GerritIdentity): boolean {
+  return agent.identity === 'personal' && mentionsAccount(text, agent) && !addressesAgent(text, agent)
+}
+/** A label vote in Gerrit's review summary: `Code-Review+2`, `Verified-1`, a custom `Foo-1`, or a removed `-Code-Review`. */
+const VOTE_TOKEN = /^(?:[A-Za-z][A-Za-z0-9_-]*[+-]\d+|-[A-Za-z][A-Za-z0-9_-]*)(?=[\s,;]|$)/
+/** Gerrit's count of inline comments in a review summary, such as `(2 comments)`. */
+const COMMENT_COUNT = /^\(\d+\s+comments?\)(?=[\s,;]|$)/i
+/** The `Patch Set N:` opening of a review's change message; only spaces and tabs after the colon belong to this line. */
+const PATCH_SET = /^Patch Set\s+\d+:[ \t]*/i
+/** Removes leading label votes and an inline-comment count from one summary line; `summary` tells whether any was found. */
+function stripReviewSummary(text: string): { text: string; summary: boolean } {
+  let rest = text
+  let summary = false
+  for (;;) {
+    rest = rest.replace(/^[\s,;]+/, '')
+    const vote = VOTE_TOKEN.exec(rest)
+    if (vote) { rest = rest.slice(vote[0].length); summary = true; continue }
+    const count = COMMENT_COUNT.exec(rest)
+    if (count) { rest = rest.slice(count[0].length); summary = true; continue }
+    break
+  }
+  return { text: rest, summary }
+}
+/**
+ * The person's own text of a change message, without Gerrit's review summary (`Patch Set N:`, label votes and an
+ * inline-comment count), or undefined when the message carries only such a summary (a pure vote or a review that points at
+ * inline comments). Text after the summary, and a message on the summary line such as `Patch Set 1: Thanks!`, is kept.
+ */
+export function reviewMessageText(text: string): string | undefined {
+  const normalized = text.replace(/\r\n/g, '\n').trim()
+  if (!normalized) return undefined
+  const prefix = PATCH_SET.exec(normalized)
+  const rest = prefix ? normalized.slice(prefix[0].length) : normalized
+  const newline = rest.indexOf('\n')
+  const head = newline < 0 ? rest : rest.slice(0, newline)
+  const tail = newline < 0 ? '' : rest.slice(newline + 1)
+  const parsed = stripReviewSummary(head)
+  // A comment count can sit on a following line; drop leading summary-only lines but keep any human text.
+  const lines = tail.split('\n')
+  while (lines.length) {
+    const first = lines[0]!.trim()
+    if (!first) { lines.shift(); continue }
+    const summary = stripReviewSummary(first)
+    if (summary.summary && !summary.text.trim()) { lines.shift(); continue }
+    break
+  }
+  const body = [parsed.text.trim(), lines.join('\n').trim()].filter(part => part).join('\n').trim()
+  return body || undefined
 }
 /** The place of an inline comment: its path (map key fallback), new-side line (`line`, else the range's end line) and side. */
 export function commentPlace(comment: Comment, path?: string): { path: string; line?: number; side?: 'PARENT' } {
@@ -176,41 +244,64 @@ export function commentPlace(comment: Comment, path?: string): { path: string; l
   return { path: at, ...line != null ? { line } : {}, ...comment.side === 'PARENT' ? { side: 'PARENT' as const } : {} }
 }
 
-/** The change-level Trigger of an addressed human change message; undefined for system, agent, empty or unaddressed messages. */
-export function changeMessageTrigger(message: ChangeMessage, ref: GerritChangeRef, agent: GerritIdentity): Trigger | undefined {
+/** How the Source emits an ordinary Trigger for a human comment that does not address the agent. */
+export interface OrdinaryOptions {
+  /** True while `observeComments` receives ordinary human comments; without it only addressed ones become Triggers. */
+  observed?: boolean
+  /** True when the agent has joined the change (a host write or a subscribed ticket); owner-only comments are kept then. */
+  joined?: boolean
+}
+
+/**
+ * The change-level Trigger of a human change message: an addressed one always, and an ordinary one while `observed`.
+ * Undefined for system, agent, empty or unaddressed messages when not observing, and for pure votes and review summaries.
+ * `meta.addressed` is present only for an addressed message; an ordinary message carries no `addressed` field and its text
+ * omits Gerrit's review summary.
+ */
+export function changeMessageTrigger(message: ChangeMessage, ref: GerritChangeRef, agent: GerritIdentity,
+  ordinary: OrdinaryOptions = {}): Trigger | undefined {
   const author = authorOf(message)
   if (!isHuman(author, message.tag) || byAgent(author, message.tag, agent)) return undefined
-  const text = message.message ?? ''
-  if (!text.trim() || !addressesAgent(text, agent)) return undefined
+  const raw = message.message ?? ''
+  if (!raw.trim()) return undefined
+  const addressed = addressesAgent(raw, agent)
+  const text = addressed ? raw : ordinary.observed ? reviewMessageText(raw) : undefined
+  if (text === undefined) return undefined
+  if (!addressed && forOwnerOnly(raw, agent) && !ordinary.joined) return undefined
   const at = parseGerritTime(message.date) ?? message.date
   const url = `${ref.url}#message-${message.id}`
   return { id: key('gerrit-message', ref.repo.id, String(ref.number), message.id), source: SOURCE,
     threads: [{ source: SOURCE, id: gerritThread(ref.repo.id, ref.number) }], actor: { source: SOURCE, id: actorId(author) }, human: true,
-    addressed: 'mention', at, text, channel: gerritChannel(ref.number, ref.project, { repo: ref.repo, url: ref.url }), url,
-    meta: { repoId: ref.repo.id, project: ref.project, changeNumber: ref.number, kind: 'message', messageId: message.id, addressed: 'mention',
-      ...message.tag ? { tag: message.tag } : {} } }
+    ...addressed ? { addressed: 'mention' as const } : {}, at, text, channel: gerritChannel(ref.number, ref.project, { repo: ref.repo, url: ref.url }), url,
+    meta: { repoId: ref.repo.id, project: ref.project, changeNumber: ref.number, kind: 'message', messageId: message.id,
+      ...addressed ? { addressed: 'mention' as const } : {}, ...message.tag ? { tag: message.tag } : {} } }
 }
 
 /**
- * The inline-comment Trigger of an addressed human comment; undefined for system, agent, empty or unaddressed comments.
- * `path` is the `/comments` map key. The reply address carries the comment id and its place, so a reply goes inline there.
+ * The inline-comment Trigger of a human comment: an addressed one always, and an ordinary one while `observed`.
+ * Undefined for system, agent, empty or unaddressed comments when not observing. `path` is the `/comments` map key. The
+ * reply address carries the comment id and its place, so a reply goes inline there; an ordinary comment has no
+ * `addressed` field and asks the operator only until the agent has joined the change.
  */
-export function commentTrigger(comment: Comment, path: string, ref: GerritChangeRef, agent: GerritIdentity): Trigger | undefined {
+export function commentTrigger(comment: Comment, path: string, ref: GerritChangeRef, agent: GerritIdentity,
+  ordinary: OrdinaryOptions = {}): Trigger | undefined {
   const author = comment.author
   if (!isHuman(author, comment.tag) || byAgent(author, comment.tag, agent)) return undefined
   const body = comment.message ?? ''
-  if (!body.trim() || !addressesAgent(body, agent)) return undefined
+  if (!body.trim()) return undefined
+  const addressed = addressesAgent(body, agent)
+  if (!addressed && (!ordinary.observed || (forOwnerOnly(body, agent) && !ordinary.joined))) return undefined
   const place = commentPlace(comment, path)
   const at = parseGerritTime(comment.updated) ?? comment.updated ?? new Date().toISOString()
   const url = `${ref.url}#comment-${comment.id}`
   const text = [`${place.path}${place.line != null ? `:${place.line}` : ''}`, body].filter(Boolean).join('\n\n')
   return { id: key('gerrit-comment', ref.repo.id, String(ref.number), comment.id), source: SOURCE,
     threads: [{ source: SOURCE, id: gerritThread(ref.repo.id, ref.number) }], actor: { source: SOURCE, id: actorId(author) }, human: true,
-    addressed: 'mention', at, text, url,
+    ...addressed ? { addressed: 'mention' as const } : {}, at, text, url,
     channel: gerritChannel(ref.number, ref.project, { repo: ref.repo, commentId: comment.id, path: place.path, ...place.line != null ? { line: place.line } : {},
       ...place.side ? { side: place.side } : {}, ...comment.patch_set != null ? { patchSet: comment.patch_set } : {}, url: ref.url }),
     meta: { repoId: ref.repo.id, project: ref.project, changeNumber: ref.number, kind: 'comment', commentId: comment.id, path: place.path,
       ...place.line != null ? { line: place.line } : {}, ...place.side ? { side: place.side } : {},
       ...comment.patch_set != null ? { patchSet: comment.patch_set } : {}, ...comment.in_reply_to ? { inReplyTo: comment.in_reply_to } : {},
-      ...comment.unresolved != null ? { unresolved: comment.unresolved } : {}, addressed: 'mention' } }
+      ...comment.unresolved != null ? { unresolved: comment.unresolved } : {}, ...addressed ? { addressed: 'mention' as const } : {} } }
 }

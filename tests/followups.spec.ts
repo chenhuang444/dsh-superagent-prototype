@@ -44,6 +44,29 @@ it('sends a person\'s message that reaches no ticket, such as only one a person 
   expect(h.candidates()).toEqual([message.id])
 })
 
+it('sends an unaddressed message on a merged ticket\'s thread to Eval as a candidate, not to its worker, and resumes the ticket only on an addressed one', async () => {
+  h = await startRuntime()
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  h.runtime.engine.bindThread(ticket.id, { source: 'github', id: 'pr:9' }, true)
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'done' })
+  h.runtime.engine.threadClosed({ source: 'github', id: 'pr:9' }, 'merged', new Date().toISOString())
+  expect(h.runtime.store.tickets.get(ticket.id)!.ended).toMatchObject({ outcome: 'merged' })
+  h.deliveries.mockClear()
+  const message = followup('2', '这里是不是还能再改一下')
+  h.runtime.receive(message); await h.runtime.idle()
+  expect(notices(h)).toEqual([])
+  expect(h.candidates()).toEqual([message.id])
+  expect(h.runtime.store.triggers.disposition(message.id)?.fanout).toEqual([])
+  // Attaching the unaddressed message back to the merged ticket is refused; new work needs an accept.
+  await expect(h.route({ kind: 'attach', ticket_id: ticket.id, trigger_id: message.id })).rejects.toThrow(/addresses the agent/)
+  // An addressed request resumes the ticket instead of becoming a candidate.
+  const addressed = followup('3', '@bot 那再改一下', { mentions: [{ id: 'ou_bot' }] })
+  h.runtime.receive(addressed); await h.runtime.idle()
+  expect(h.runtime.store.tickets.get(ticket.id)!.ended).toBeUndefined()
+  expect(h.runtime.store.tickets.get(ticket.id)!.inputs.map(input => input.kind)).toContain('resumed')
+  expect(h.candidates()).not.toContain(addressed.id)
+})
+
 it('leaves a delivered follow-up to its ticket\'s worker: the main Session may stop the ticket on it, and route it only once handed back',
   async () => {
   h = await startRuntime()
