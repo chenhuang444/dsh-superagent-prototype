@@ -77,11 +77,11 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
     { key: 'identity', type: 'select', wide: true, label: { zh: '账号身份', en: 'Identity' },
       options: [{ value: 'dedicated', label: { zh: '智能体自己的账号（dedicated）', en: 'Agent\'s own account (dedicated)' } },
         { value: 'personal', label: { zh: '我本人的账号（personal）', en: 'My own account (personal)' } }],
-      hint: { zh: 'dedicated：专门建的用户，或项目、组访问令牌自带的机器人用户，@ 它就是找智能体；不要用你本人的令牌，否则你自己的请求会被当成智能体写的而丢掉。personal：智能体用你的个人访问令牌行事，它写的内容带隐藏标记和署名；找智能体要在行首写触发词加冒号，@ 你是找你本人。还要设置执行器的 glab，见 docs/006-deployment.md。保存后重启 dsh-superagent。', en: 'dedicated: a user made for it, or the bot user of a project or group access token, and mentioning it addresses the agent; never your own token, or your own requests would count as the agent\'s and be dropped. personal: the agent acts with your personal access tokens and marks and signs what it writes; people address it with the trigger word and a colon at a line start, and mentioning you reaches you. Also set Worker glab; see docs/006-deployment.md. Saving restarts dsh-superagent.' } },
+      hint: { zh: 'dedicated：专门建的用户，或项目、组访问令牌自带的机器人用户，@ 它就是找智能体；不要用你本人的令牌，否则你自己的请求会被当成智能体写的而丢掉。personal：智能体用你的个人访问令牌行事，它写的内容带隐藏标记和署名；在行首写触发词加冒号是找评论者自己的 agent，写 @对方 再加触发词才是找对方的 agent；直接 @ 你是找你本人。还要设置执行器的 glab，见 docs/006-deployment.md。保存后重启 dsh-superagent。', en: 'dedicated: a user made for it, or the bot user of a project or group access token, and mentioning it addresses the agent; never your own token, or your own requests would count as the agent\'s and be dropped. personal: the agent acts with your personal access tokens and marks and signs what it writes; a line starting with the trigger word and a colon addresses the commenter\'s own agent, and naming someone before the trigger (@someone agent:) addresses that person\'s agent; mentioning you alone reaches you. Also set Worker glab; see docs/006-deployment.md. Saving restarts dsh-superagent.' } },
     { key: 'workerCli', type: 'text', label: { zh: '执行器的 glab', en: 'Worker glab' },
       hint: { zh: '只在身份为 personal 时需要：登录同一个账号、令牌只有 read_api 和 write_repository 的 glab 包装脚本。执行器用它读 GitLab 和推送分支，写评论、开 MR 都经 dsh-superagent。', en: 'Needed only with personal identity: a glab wrapper signed in to the same account with a token that has only read_api and write_repository. The Executor reads GitLab and pushes branches with it; notes and MRs are written through dsh-superagent.' } },
     { key: 'trigger', type: 'text', pattern: '[A-Za-z][A-Za-z0-9_\\-]{0,31}', label: { zh: '触发词', en: 'Trigger' },
-      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体，例如 agent: 把间距改成 8px。引用和代码里的不算。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses the agent, as in agent: set the gap to 8px. Quotes and code do not count.' } },
+      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体：不 @ 任何人时找评论者自己的 agent，写 @某人 则找那个人的 agent，例如 agent: 把间距改成 8px 是找你自己的，@chenhuang agent: 是找 chenhuang 的。要找你自己的 agent，也可以写 @你自己 agent:。引用和代码里的不算。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses an agent: with no mention it addresses the commenter\'s own, while @someone addresses that person\'s, as in agent: set the gap to 8px (your own) or @chenhuang agent: (chenhuang\'s). You can also write @yourself agent: for your own. Quotes and code do not count.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
     { key: 'observeIssues', type: 'switch', label: { zh: '接收项目里的新 Issue', en: 'Receive new Issues in the project' },
@@ -127,7 +127,7 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
     { key: 'bots', type: 'rows', label: { zh: '评论可以成为候选的机器人', en: 'Bots whose comments may become candidates' },
       hint: { zh: '名单里的机器人账号的评论在来源收到时成为推断的候选，交给评估：评论 @ 了智能体，或者打开了“接收项目里的评论”。它们不能发起明确的请求，也不能停止工单；其他机器人的评论不接收。用户名里的 * 匹配任意字符，例如 project_12_bot_* 匹配这个项目访问令牌每次生成的机器人账号；至少要有一个字母或数字，不能只写 *。', en: 'A comment of a bot account on this list becomes an inferred candidate for an assessment when the Source receives it: when it mentions the agent, or with Receive comments in the project on. Such a comment never makes an explicit request or stops a ticket; other bots\' comments are not admitted. A * in a username matches any characters: project_12_bot_* matches every bot account that project\'s access tokens create. An entry needs at least one letter or digit, so * alone is not allowed.' },
       columns: [{ key: 'id', type: 'text', label: { zh: '用户名', en: 'Username' }, pattern: BOT_PATTERN }] }],
-    explicit: { zh: '名单里的账号在 Issue、MR 或评论里 @ 智能体的账号；用本人账号时是在行首写触发词加冒号。', en: 'An account on the list mentions the agent\'s account in an Issue, a merge request or a comment; with an own account, writes the trigger word and a colon at a line start.' },
+    explicit: { zh: '名单里的账号在 Issue、MR 或评论里 @ 智能体的账号；用本人账号时，自己写行首触发词加冒号，或别人写 @ 你 再加触发词。', en: 'An account on the list mentions the agent\'s account in an Issue, a merge request or a comment; with an own account, writes the trigger word and a colon at a line start themselves, or another person writes @you before the trigger.' },
     rows(stored) {
       const config = GitlabConfigSchema.partial().parse(stored)
       const note = (observed: boolean | undefined) => observed ? { zh: '全部', en: 'All' } : { zh: '仅 @', en: '@ only' }
@@ -147,7 +147,7 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       { key: 'DSH_SUPERAGENT_GITLAB_PROJECT_ID', description: { zh: '这个工单所属仓库项目的数字 id，glab api 的 projects/<id>/… 路径用它', en: 'The numeric id of this ticket\'s repository project, which glab api paths projects/<id>/… take' } },
       { key: 'DSH_SUPERAGENT_GITLAB_ACCOUNT', description: { zh: '智能体的 GitLab 用户名；glab 以它登录，GitLab 操作都用 glab，不用其他账号或凭据', en: 'The agent\'s GitLab username. glab is signed in to it; use glab for every GitLab operation, and never another account or credential' } },
       { key: 'DSH_SUPERAGENT_GITLAB_IDENTITY', description: { zh: 'dedicated：glab 登录的是智能体自己的账号；personal：是一个人的账号，智能体写的内容由 dsh-superagent 标记和署名，没有标记的是那个人自己写的', en: 'dedicated: glab is signed in to the agent\'s own account; personal: to a person\'s own account, where dsh-superagent marks and signs what the agent writes and a note of the account without the mark is the person\'s own' } },
-      { key: 'DSH_SUPERAGENT_GITLAB_TRIGGER', description: { zh: 'personal 时，人在行首写这个词加冒号来找智能体', en: 'With personal, people address the agent by this word and a colon at a line start' } },
+      { key: 'DSH_SUPERAGENT_GITLAB_TRIGGER', description: { zh: 'personal 时，人在行首写这个词加冒号来找智能体：不 @ 人时找自己的 agent，@某人 加触发词找那个人的 agent', en: 'With personal, people address an agent by this word and a colon at a line start: alone it addresses their own agent, and after @someone that person\'s agent' } },
       { key: 'DSH_SUPERAGENT_GITLAB_COMMIT_EMAIL', description: { zh: '智能体账号的提交邮箱。这里的 git 没有身份：按提示词写明的作者提交，没有写明时用智能体账号和这个邮箱', en: 'Commit email of the agent\'s account. git has no identity here: commit as the author these instructions name, or as the agent\'s account with this email when they name none' } },
       { key: 'DSH_SUPERAGENT_GITLAB_ISSUE_IID', description: { zh: '接下工单的 Issue 的编号（iid）；工单不是从 GitLab Issue 来的时为空', en: 'iid of the Issue that started the ticket; empty when the ticket did not start on a GitLab Issue' } },
       { key: 'DSH_SUPERAGENT_GITLAB_MR_IID', description: { zh: '接下工单的 MR 的编号（iid）；工单不是从 GitLab MR 来的时为空', en: 'iid of the merge request that started the ticket; empty when the ticket did not start on a GitLab MR' } },
@@ -346,7 +346,7 @@ async function pollStream(ctx: SourceContext, round: Round, stream: 'issues' | '
       const opened = Date.parse(item.created_at) >= Date.parse(since) && !fromAgent
       if (opened && (itemAddressed(item, gitlab) || config[isMr ? 'observeMergeRequests' : 'observeIssues'])) {
         const trigger = itemTrigger(item, isMr, gitlab, repo)
-        if (!trigger.meta.ownerOnly) await ctx.receive(trigger)
+        if (!trigger.meta.ownerOnly && !trigger.meta.otherAgent) await ctx.receive(trigger)
       }
       nameThread(ctx, item, isMr, repo)
       const subscribed = !!ctx.threads.get(threadKey)?.subscriptions.length
@@ -397,7 +397,8 @@ async function intakeNotes(ctx: SourceContext, round: Round, ref: ItemRef, since
       if (stopped(ctx, round)) throw new Error('The GitLab Source stopped during the poll')
       if (!(Date.parse(note.created_at) >= Date.parse(since))) continue
       const trigger = noteTrigger(note, discussion, ref, gitlab)
-      if (!trigger || (trigger.meta.ownerOnly && !joined)) continue
+      // A personal-mode trigger line for another agent is not for this one, even where every comment is observed.
+      if (!trigger || trigger.meta.otherAgent || (trigger.meta.ownerOnly && !joined)) continue
       if (all || trigger.addressed || (mine && noteKind(note) === 'review')) await ctx.receive(trigger)
     }
   }

@@ -70,6 +70,9 @@ it('gives GitLab Sessions prompts and skills that name no GitHub workflow', () =
   expect(texts.worker).toContain('write to it only with the gitlab_* tools')
   expect(texts.worker).not.toMatch(/glab (api -X|mr (note|create|update|close))/)
   expect(texts.worker).toContain('never use git push options')
+  // Under personal identity, a bare trigger is the commenter's own agent; reaching this one names the account.
+  expect(texts.worker).toContain('@<the account> $DSH_SUPERAGENT_GITLAB_TRIGGER:')
+  expect(texts.worker).toContain('another person\'s bare `$DSH_SUPERAGENT_GITLAB_TRIGGER:` is not for you')
   expect(composeSkill(config, 'github')).toBe('')
 })
 

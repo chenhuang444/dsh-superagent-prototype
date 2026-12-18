@@ -226,6 +226,43 @@ describe('personal identity', () => {
     h.store.close()
   })
 
+  it('keeps a colleague\'s bare trigger on their own MR for their own agent, and takes only triggers that name the account', async () => {
+    // MR !317: shoucaizheng's own `agent:` comments were for his own agent; only `@alice agent:` or alice's own trigger is ours.
+    const h = host()
+    started(h)
+    const opened = mr(317, { author: { id: 35, username: 'shoucaizheng' }, source_branch: 'perf/DragWithReplay', description: '' })
+    glab(h.commands, {
+      merge_requests: [opened],
+      'merge_requests/317': opened,
+      'merge_requests/317/discussions': [
+        discussion('d1', [note(1, 'shoucaizheng', 'agent: 把 input、textarea 等可输入节点排除 user-select: none')]),
+        discussion('d2', [note(2, 'shoucaizheng', '@alice agent: 把 input、textarea 等可输入节点排除 user-select: none')]),
+        discussion('d3', [note(3, 'alice', 'agent: 我也看下')]),
+        discussion('d4', [note(4, 'carol', 'agent: 我也改一处')]),
+        discussion('d5', [note(5, 'shoucaizheng', '@alice 你看下')]),
+      ],
+    })
+    await pollRound(h.ctx)
+    // Note 1 is shoucaizheng's own agent, note 4 carol's; note 5 only mentions the person; notes 2 and 3 address this agent.
+    expect(taken(h).map(trigger => trigger.meta.noteId)).toEqual([2, 3])
+    expect(taken(h).every(trigger => trigger.addressed === 'mention')).toBe(true)
+    h.store.close()
+  })
+
+  it('skips a new Issue that addresses another agent, and takes one that names the account or is the account\'s own', async () => {
+    const h = host({ observeIssues: true })
+    started(h)
+    const bob = { id: 2, username: 'bob' }
+    glab(h.commands, { issues: [
+      issue(20, { author: bob, description: 'agent: fix the login' }),
+      issue(21, { author: bob, description: '@alice agent: fix the login' }),
+      issue(22, { author: { id: 1, username: 'alice' }, description: 'agent: fix the login' }),
+    ] })
+    await pollRound(h.ctx)
+    expect(taken(h).map(trigger => trigger.id)).toEqual([key('gitlab-issue', '21'), key('gitlab-issue', '22')])
+    h.store.close()
+  })
+
   it('reads every note of a subscribed Thread but drops one only for the person outside the agent\'s discussions', async () => {
     const h = host()
     h.store.tickets.save(ticket('t1', { execution: execution('t1') }))

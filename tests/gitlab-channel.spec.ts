@@ -83,8 +83,8 @@ it('starts and signs a personal note and acknowledgement fallback', async () => 
   expect(await sendGitlab({ commands: personal }, message())).toBe('sent')
   expect(await sendGitlab({ commands: personal }, ack(gitlabChannel(true, 34)))).toBe('sent')
   expect(posted).toEqual([
-    `**[superagent]**\n\nOn it.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot. 👉 To address the agent, start a comment with \`agent:\`; mentioning @${'\u200b'}agent-bot reaches the person.</sub>\n\n<!-- dsh-superagent:m1 -->`,
-    `**[superagent]**\n\n收到：改按钮文字。\n\n<sub>—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 \`agent:\`；直接 @${'\u200b'}agent-bot 是找本人。</sub>\n\n<!-- dsh-superagent:a1 -->`,
+    `**[superagent]**\n\nOn it.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot. 👉 To reach agent-bot's agent, write \`@${'\u200b'}agent-bot agent:\`; mentioning @${'\u200b'}agent-bot reaches the person.</sub>\n\n<!-- dsh-superagent:m1 -->`,
+    `**[superagent]**\n\n收到：改按钮文字。\n\n<sub>—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent-bot 的 agent 请写 \`@${'\u200b'}agent-bot agent:\`；直接 @${'\u200b'}agent-bot 是找本人。</sub>\n\n<!-- dsh-superagent:a1 -->`,
   ])
 })
 

@@ -72,7 +72,7 @@ it('signs and marks a reply, posts it into its discussion, and posts nothing aga
     expect(await h.run('gitlab_reply', args)).toMatchObject({ note_id: 80, reused: false })
     expect(posted).toHaveLength(1)
     expect(posted[0]).toMatch(personal
-      ? /^\*\*\[superagent\]\*\*\n\n没有改，因为它已经是默认值。\n\n<sub>—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 `agent:`；直接 @\u200bagent-bot 是找本人。<\/sub>\n\n<!-- dsh-superagent:[0-9a-f]{32} -->$/
+      ? /^\*\*\[superagent\]\*\*\n\n没有改，因为它已经是默认值。\n\n<sub>—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent-bot 的 agent 请写 `@\u200bagent-bot agent:`；直接 @\u200bagent-bot 是找本人。<\/sub>\n\n<!-- dsh-superagent:[0-9a-f]{32} -->$/
       : /^没有改，因为它已经是默认值。\n\n<!-- dsh-superagent:[0-9a-f]{32} -->$/)
     // The same call finds its note by the marker; another text is another note.
     expect(await h.run('gitlab_reply', args)).toMatchObject({ note_id: 80, reused: true })
@@ -99,7 +99,7 @@ it('opens an MR only from the ticket\'s branch, signs its description, and retur
   expect(await h.run('gitlab_mr_create', { source_branch: 'agent/fix-1', title: 'Fix', description: 'Fixes the margin.', draft: true, labels: ['agent'] }))
     .toEqual({ mr_number: 15, url: `${WEB}/-/merge_requests/15`, reused: false })
   expect(created).toEqual(expect.arrayContaining(['source_branch=agent/fix-1', 'target_branch=main', 'title=Draft: Fix', 'labels=agent']))
-  expect(bodyOf(created, 'description')).toMatch(/^\*\*\[superagent\]\*\*\n\nFixes the margin\.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot\. 👉 To address the agent, start a comment with `agent:`; mentioning @\u200bagent-bot reaches the person\.<\/sub>\n\n<!-- dsh-superagent:\w+ -->$/)
+  expect(bodyOf(created, 'description')).toMatch(/^\*\*\[superagent\]\*\*\n\nFixes the margin\.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot\. 👉 To reach agent-bot's agent, write `@\u200bagent-bot agent:`; mentioning @\u200bagent-bot reaches the person\.<\/sub>\n\n<!-- dsh-superagent:\w+ -->$/)
   // An MR the account already opened from the branch, such as one an earlier attempt opened, is returned as it is.
   open.push(agentMr(15, 'agent/fix-1'))
   expect(await h.run('gitlab_mr_create', { source_branch: 'agent/fix-1', title: 'Fix', description: 'Fixes the margin.' }))
@@ -153,12 +153,12 @@ it('signs an updated description and a close note under personal, and leaves ded
     await h.run('gitlab_mr_update', { iid: 12, description: 'Now with tests.' })
     const description = bodyOf(calls.calls.find(call => call.path === 'merge_requests/12' && call.flags.includes('PUT'))!.flags, 'description')
     expect(description).toMatch(personal
-      ? /^\*\*\[superagent\]\*\*\n\nNow with tests\.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot\. 👉 To address the agent, start a comment with `agent:`; mentioning @\u200bagent-bot reaches the person\.<\/sub>\n\n<!-- dsh-superagent:\w+ -->$/
+      ? /^\*\*\[superagent\]\*\*\n\nNow with tests\.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot\. 👉 To reach agent-bot's agent, write `@\u200bagent-bot agent:`; mentioning @\u200bagent-bot reaches the person\.<\/sub>\n\n<!-- dsh-superagent:\w+ -->$/
       : /^Now with tests\.\n\n<!-- dsh-superagent:\w+ -->$/)
     expect(await h.run('gitlab_mr_close', { iid: 9, note: 'Carried by !20.' })).toEqual({ mr_number: 9, state: 'closed', note_id: 90 })
     const note = bodyOf(calls.calls.find(call => call.path === 'merge_requests/9/notes' && call.flags.includes('POST'))!.flags, 'body')
     expect(note).toMatch(personal
-      ? /^\*\*\[superagent\]\*\*\n\nCarried by !20\.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot\. 👉 To address the agent, start a comment with `agent:`; mentioning @\u200bagent-bot reaches the person\.<\/sub>\n\n<!-- dsh-superagent:\w+ -->$/
+      ? /^\*\*\[superagent\]\*\*\n\nCarried by !20\.\n\n<sub>— Posted by DSH superagent on behalf of agent-bot\. 👉 To reach agent-bot's agent, write `@\u200bagent-bot agent:`; mentioning @\u200bagent-bot reaches the person\.<\/sub>\n\n<!-- dsh-superagent:\w+ -->$/
       : /^Carried by !20\.\n\n<!-- dsh-superagent:\w+ -->$/)
     h.store.close()
   }

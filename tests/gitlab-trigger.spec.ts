@@ -1,4 +1,4 @@
-import { AGENT } from './fixtures/gitlab-identity.ts'
+import { AGENT, PERSONAL } from './fixtures/gitlab-identity.ts'
 import { expect, it } from 'vitest'
 import { key } from '../src/core/index.ts'
 import { repoOf } from '../src/deployment.ts'
@@ -42,6 +42,36 @@ it('keeps Issue and MR ids apart, as their iids are separate sequences', () => {
   expect(opened.id).not.toBe(merge.id)
   expect(noteTrigger(NoteSchema.parse(note(5, 'a', 'x')), individual, ref(12), AGENT)!.id)
     .not.toBe(noteTrigger(NoteSchema.parse(note(5, 'a', 'x')), individual, ref(12, true), AGENT)!.id)
+})
+
+it('under personal, addresses a trigger line that names the account or is the account\'s own, and marks one for another agent', () => {
+  const trigger = (author: string, body: string, mrAuthor?: string) =>
+    noteTrigger(NoteSchema.parse(note(7, author, body)), individual, { ...ref(34, true), ...mrAuthor ? { mrAuthor } : {} }, PERSONAL)!
+  const other = trigger('bob', 'agent: fix the margin')
+  expect(other).not.toHaveProperty('addressed')
+  expect(other.meta).toMatchObject({ otherAgent: true })
+  const named = trigger('bob', '@agent-bot agent: fix the margin')
+  expect(named).toMatchObject({ addressed: 'mention' })
+  expect(named.meta).not.toHaveProperty('otherAgent')
+  expect(trigger('agent-bot', 'agent: fix the margin')).toMatchObject({ addressed: 'mention' })
+  const person = trigger('bob', '@agent-bot have a look')
+  expect(person).not.toHaveProperty('addressed')
+  expect(person.meta).toMatchObject({ ownerOnly: true })
+  // Even on the account's MR, another person's bare trigger is for their own agent; naming the account is what reaches ours.
+  expect(trigger('carol', 'agent: fix the margin', 'agent-bot').meta).toMatchObject({ otherAgent: true })
+  expect(trigger('carol', '@agent-bot agent: fix the margin', 'agent-bot')).toMatchObject({ addressed: 'mention' })
+})
+
+it('under personal, marks a new item description for another agent and addresses one that names the account', () => {
+  const bob = { id: 2, username: 'bob' }
+  const other = itemTrigger(ItemSchema.parse(issue(12, { author: bob, description: 'agent: fix the margin' })), false, PERSONAL)
+  expect(other).not.toHaveProperty('addressed')
+  expect(other.meta).toMatchObject({ otherAgent: true })
+  const named = itemTrigger(ItemSchema.parse(issue(13, { author: bob, description: '@agent-bot agent: fix the margin' })), false, PERSONAL)
+  expect(named).toMatchObject({ addressed: 'mention' })
+  expect(named.meta).not.toHaveProperty('otherAgent')
+  const own = itemTrigger(ItemSchema.parse(issue(14, { author: { id: 1, username: 'agent-bot' }, description: 'agent: fix the margin' })), false, PERSONAL)
+  expect(own).toMatchObject({ addressed: 'mention' })
 })
 
 it('starts a diff note with its file and line, and keeps both in meta', () => {

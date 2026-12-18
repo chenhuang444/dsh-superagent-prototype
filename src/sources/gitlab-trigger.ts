@@ -1,7 +1,7 @@
 /** Normalizes GitLab Issues, merge requests, notes, review decisions and pipeline changes into domain Triggers. */
 import { z } from 'zod'
 import { key, type ChannelRef, type Trigger } from '../core/index.ts'
-import { addressesAgent, byAgent, forOwnerOnly, type GitlabIdentity } from './gitlab-identity.ts'
+import { addressOf, byAgent, type GitlabIdentity } from './gitlab-identity.ts'
 export { mentions } from './gitlab-identity.ts'
 
 export const SOURCE = 'gitlab'
@@ -89,11 +89,18 @@ export function notePlace(note: GitlabNote): { path: string; line?: number } | u
 }
 const author = (user: GitlabUser, body: string | null | undefined, agent: GitlabIdentity) =>
   ({ actor: { source: SOURCE, id: user.username }, human: isHumanUser(user) && !byAgent(user.username, body, agent) })
-/** `ownerOnly` when, under `personal`, the text only asks the operator as a person (see `forOwnerOnly`). */
-const owner = (text: string, agent: GitlabIdentity) => forOwnerOnly(text, agent) ? { ownerOnly: true } : {}
+/**
+ * The address flags a Trigger carries in its `meta`: `otherAgent` when a personal-mode trigger line names another agent,
+ * `ownerOnly` when the note only asks the operator as a person (see `addressOf`). An addressed note carries its `addressed`
+ * field on the Trigger itself and no flag here.
+ */
+const addressMeta = (address: ReturnType<typeof addressOf>) => address === 'other-agent' ? { otherAgent: true }
+  : address === 'owner-only' ? { ownerOnly: true } : {}
 /**
  * Builds the Trigger of a note in `discussion`; none for the agent's own note (`byAgent`), a system note that is no review
- * decision, or an empty one. A note keeps its id when edited or resolved, so a later read of it is a duplicate.
+ * decision, or an empty one. A note keeps its id when edited or resolved, so a later read of it is a duplicate. Under
+ * `personal`, a trigger line for another agent sets `meta.otherAgent`, which leaves it out of intake; one that only mentions
+ * the operator sets `meta.ownerOnly`, which keeps it for the person unless the agent has joined the discussion.
  */
 export function noteTrigger(note: GitlabNote, discussion: Pick<GitlabDiscussion, 'id' | 'individual_note'>, ref: ItemRef,
   agent: GitlabIdentity): Trigger | undefined {
@@ -110,32 +117,38 @@ export function noteTrigger(note: GitlabNote, discussion: Pick<GitlabDiscussion,
   // A reply to a standard comment goes into its discussion too, which GitLab turns into a thread; a review decision is a
   // system note, which takes no reply or reaction.
   const review = kind === 'review'
+  const address = review ? undefined : addressOf(note.body ?? '', agent, note.author.username)
   return { id: key('gitlab-note', thread, String(note.id)), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
     ...author(note.author, review ? '' : note.body, agent), at: note.created_at, text,
-    ...!review && addressesAgent(note.body ?? '', agent) ? { addressed: 'mention' as const } : {},
+    ...address === 'addressed' ? { addressed: 'mention' as const } : {},
     channel: gitlabChannel(ref.isMr, ref.iid, review ? undefined : discussion.id, url, review ? {} : { note: String(note.id) }, repo), url,
     meta: { iid: ref.iid, isMr: ref.isMr, kind, noteId: note.id, discussionId: discussion.id, ...repo ? { repoId: repo.id } : {},
       ...discussion.individual_note ? { individual: true } : {}, ...ref.mrAuthor ? { mrAuthor: ref.mrAuthor } : {},
-      ...place ? { path: place.path, line: place.line ?? null } : {}, ...!review ? owner(note.body ?? '', agent) : {} } }
+      ...place ? { path: place.path, line: place.line ?? null } : {}, ...address ? addressMeta(address) : {} } }
 }
 /** The text of an Issue or MR that may address the agent: its description, and under `personal` its title too. */
-export const itemAddressed = (item: Pick<GitlabItem, 'title' | 'description'>, agent: GitlabIdentity): boolean =>
-  addressesAgent(agent.identity === 'personal' ? `${item.title}\n${item.description ?? ''}` : item.description ?? '', agent)
+const itemAddress = (item: Pick<GitlabItem, 'title' | 'description' | 'author'>, agent: GitlabIdentity) =>
+  addressOf(agent.identity === 'personal' ? `${item.title}\n${item.description ?? ''}` : item.description ?? '', agent, item.author.username)
+/** True when a new Issue or merge request's title and description address the agent. */
+export const itemAddressed = (item: Pick<GitlabItem, 'title' | 'description' | 'author'>, agent: GitlabIdentity): boolean =>
+  itemAddress(item, agent) === 'addressed'
 /**
  * Builds the Trigger of a new Issue's or MR's title and description; Issues and MRs have ids of their own. A companion
- * repository's Trigger id and `meta.repoId` name its repository, and its Thread id is prefixed with it.
+ * repository's Trigger id and `meta.repoId` name its repository, and its Thread id is prefixed with it. A personal-mode
+ * description that addresses another agent sets `meta.otherAgent`; one that only mentions the operator sets `meta.ownerOnly`.
  */
 export function itemTrigger(item: GitlabItem, isMr: boolean, agent: GitlabIdentity, repo?: RepoRef): Trigger {
   const body = item.description ?? ''
+  const address = itemAddress(item, agent)
   const name = companion(repo)
   const thread = threadId(isMr, item.iid, name?.id)
   return { id: key(isMr ? 'gitlab-mr' : 'gitlab-issue', name ? `${name.id}:${item.iid}` : String(item.iid)), source: SOURCE,
     threads: [{ source: SOURCE, id: thread }],
     ...author(item.author, body, agent), at: item.created_at, text: `${item.title}\n\n${body}`,
-    ...itemAddressed(item, agent) ? { addressed: 'mention' as const } : {},
+    ...address === 'addressed' ? { addressed: 'mention' as const } : {},
     channel: gitlabChannel(isMr, item.iid, undefined, item.web_url, { description: 'true' }, name), url: item.web_url,
     meta: { iid: item.iid, isMr, kind: isMr ? 'mr' : 'issue', ...name ? { repoId: name.id } : {},
-      ...isMr ? { mrAuthor: item.author.username } : {}, ...owner(body, agent) } }
+      ...isMr ? { mrAuthor: item.author.username } : {}, ...addressMeta(address) } }
 }
 /** Builds the Trigger of a change of an MR's pipeline; CI has no sender. */
 export function ciTrigger(mr: { iid: number; web_url: string; author: { username: string } }, revision: number, summary: string,

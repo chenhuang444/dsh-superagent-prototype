@@ -31,16 +31,28 @@ export function ownWords(text: string): string {
   return lines.join('\n')
 }
 /**
+ * The mentions written before the trigger on every line that addresses the agent by `trigger`: one entry per such line, with
+ * the `@name` handles it names (an empty list when the trigger starts the line). Quotes and code do not count. `normalize`
+ * rewrites a Source's own mention syntax into `@name` tokens before the match (see `mentionTokens` for Feishu Project).
+ */
+export function summonsMentions(text: string, trigger: string, normalize: (text: string) => string = text => text): string[][] | undefined {
+  if (!trigger) return undefined
+  const mention = '@[\\w.\\-]+(?![\\w.\\-])[\\s,，、]+'
+  const line = new RegExp(`^ {0,3}((?:${mention})*)${escapeRegExp(trigger)}\\s*[:：]`, 'i')
+  const found: string[][] = []
+  for (const item of ownWords(normalize(text)).split('\n')) {
+    const match = line.exec(item)
+    if (match) found.push([...match[1]!.matchAll(/@([\w.\-]+)/g)].map(part => part[1]!))
+  }
+  return found.length ? found : undefined
+}
+/**
  * True when a line of `text` addresses the agent by `trigger`: at the line's start (at most three spaces in), after any
  * mentions each followed by a separator, the word and a colon (`:` or `：`), in any case. Quotes and code do not count.
- * `normalize` rewrites a Source's own mention syntax into `@name` tokens before the match (see `meegoMentions`).
+ * `normalize` rewrites a Source's own mention syntax into `@name` tokens before the match (see `mentionTokens` for Feishu Project).
  */
-export function summons(text: string, trigger: string, normalize: (text: string) => string = text => text): boolean {
-  if (!trigger) return false
-  const mention = '@[\\w.\\-]+(?![\\w.\\-])[\\s,，、]+'
-  const line = new RegExp(`^ {0,3}(?:${mention})*${escapeRegExp(trigger)}\\s*[:：]`, 'i')
-  return ownWords(normalize(text)).split('\n').some(item => line.test(item))
-}
+export const summons = (text: string, trigger: string, normalize: (text: string) => string = text => text): boolean =>
+  summonsMentions(text, trigger, normalize) !== undefined
 
 /** Han characters without kana read as Chinese; anything else as English, as the end notices choose. */
 export const chinese = (text: string): boolean => /\p{Script=Han}/u.test(text) && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)
