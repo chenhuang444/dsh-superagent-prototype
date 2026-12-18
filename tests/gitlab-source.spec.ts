@@ -112,7 +112,8 @@ it('keeps a list\'s cursor before an item whose read failed, reads the other ite
 })
 
 it('polls a subscribed Thread for every note since its cursor, and the pipeline of a ticket\'s MR after a first look', async () => {
-  const h = gitlabHost()
+  // A ticket's Thread is read for every note even while project-wide ordinary comments are off.
+  const h = gitlabHost({ observeComments: false })
   h.store.tickets.save(ticket('t1', { execution: execution('fix'), follows: [{ thread: 'gitlab:mr:34', own: true }] }))
   h.store.threads.save({ key: 'gitlab:mr:34', ref: { source: 'gitlab', id: 'mr:34' }, createdAt: '2026-09-01T00:00:00Z', lastAt: new Date().toISOString(),
     subscriptions: ['t1'], correlated: [], pending: [], meta: {} })
@@ -227,7 +228,8 @@ describe('personal identity', () => {
   })
 
   it('reads every note of a subscribed Thread but drops one only for the person outside the agent\'s discussions', async () => {
-    const h = host()
+    // Subscribed Threads read every note whether or not project-wide ordinary comments are observed.
+    const h = host({ observeComments: false })
     h.store.tickets.save(ticket('t1', { execution: execution('t1') }))
     h.store.threads.save({ key: 'gitlab:issue:12', ref: { source: 'gitlab', id: 'issue:12' }, createdAt: SINCE, lastAt: new Date().toISOString(),
       subscriptions: ['t1'], correlated: [], pending: [], meta: {} })

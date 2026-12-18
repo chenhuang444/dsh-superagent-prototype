@@ -54,7 +54,7 @@ export const githubKind: SourceKind<GithubConfig> = {
     { key: 'observePulls', type: 'switch', label: { zh: '接收仓库里的新 PR', en: 'Receive new pull requests in the repository' },
       hint: { zh: '打开后，没有 @ 智能体的新 PR 也会收到，由策略的接收表决定是否成为候选。', en: 'New pull requests that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates.' } },
     { key: 'observeComments', type: 'switch', label: { zh: '接收仓库里的评论', en: 'Receive comments in the repository' },
-      hint: { zh: '默认打开。打开后，Issue 和 PR 上没有 @ 智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选；关闭后只接收 @ 智能体的评论。', en: 'On by default. Comments and review comments on Issues and PRs that do not mention the agent are received too, and the Policy\'s admission table decides whether they become candidates; off, only comments that address the agent are received.' } },
+      hint: { zh: '默认打开。打开后，仓库里没有点名智能体的评论和代码评论也会收到，由策略的接收表决定是否成为候选；已跟票或已订阅 Thread 上的评论无论开关都会收到。', en: 'On by default. Comments and review comments in the repository that do not address the agent are received too, and the Policy\'s admission table decides whether they become candidates; comments on a followed or subscribed Thread are received whether this switch is on or off.' } },
     { key: 'observeCi', type: 'switch', label: { zh: '接收默认分支的 CI', en: 'Receive the default branch\'s CI' },
       hint: { zh: '打开后，默认分支的 CI 失败和恢复会收到，由策略的接收表决定是否成为候选。', en: 'Failures of the default branch\'s CI, and its recovery, are received, and the Policy\'s admission table decides whether they become candidates.' } }],
   // What the Source observes across the repository it receives in full; elsewhere, only what addresses the agent.

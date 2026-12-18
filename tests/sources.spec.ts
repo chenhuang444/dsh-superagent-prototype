@@ -486,7 +486,8 @@ describe('github source', () => {
     h.store.close()
   })
   it('polls subscribed PR threads since their checkpoint and skips the bot\'s own comments', async () => {
-    const h = host()
+    // A ticket's PR Thread is read for every comment even while repository-wide comment observation is off.
+    const h = noCommentObservation(host())
     const thread: Thread = { key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '2026-09-01T00:00:00Z',
       lastAt: new Date().toISOString(), subscriptions: ['t'], correlated: [], pending: [], meta: { number: 7, isPr: true } }
     h.store.threads.save(thread)

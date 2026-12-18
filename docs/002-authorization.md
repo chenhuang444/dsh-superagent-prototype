@@ -17,7 +17,7 @@ The Source records whether a message addresses the agent: `mention` for a mentio
 
 ### Subscriptions: continuing existing work
 
-Every message on a subscribed Thread reaches its subscribed Tickets as context, including messages from bots and CI. This delivery bypasses the gate and grants no new authority. Each Ticket remains limited by its Mandate.
+Every message on a subscribed Thread reaches its subscribed Tickets as context, including messages from bots and CI. This delivery bypasses the gate and grants no new authority. Each Ticket remains limited by its Mandate. GitHub and GitLab read a subscribed Thread for every comment whether or not the Source's comment switch is on; on Gerrit, unaddressed comments on a followed change are read only while `observeComments` is on.
 
 A person's message on a Ticket's own Thread belongs to that Ticket's Executor to decide. The same applies when the main Session attaches a message to a Ticket. While an Executor owns the message, it takes no Eval and gets no Decision. Each Executor either handles the request within its Ticket's scope or hands it back for routing elsewhere. A Ticket whose review ended merged or closed owns no unaddressed message: such a message never reaches that Ticket's Executor, and attaching it there is refused (`reviewClosedUnaddressed`); when no other Ticket owns it, it goes to Eval as an ordinary candidate instead.
 
