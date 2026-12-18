@@ -248,6 +248,29 @@ describe('observing ordinary comments', () => {
     h.store.close()
   })
 
+  it('keeps a colleague\'s bare trigger for their own agent under personal identity, and takes one naming the operator', async () => {
+    const h = observingHost({}, { deployment: testGerritDeployment({ gerrit: personalGerrit() }) })
+    started(h)
+    const bob = user('bob')
+    gerritApi({
+      [queryOf('acme/widgets', SINCE)]: [change(12, { messages: [
+        message('m1', bob, 'agent: fix this', { date: '2026-09-09 00:00:00.000000000' }),
+        message('m2', bob, '@alice agent: fix this', { date: '2026-09-09 00:01:00.000000000' }),
+        message('m3', bob, '@bob agent: fix this', { date: '2026-09-09 00:02:00.000000000' }),
+        message('m4', ALICE, 'agent: fix this', { date: '2026-09-09 00:03:00.000000000' }),
+        message('m5', ALICE, '@bob agent: fix this', { date: '2026-09-09 00:04:00.000000000' })] })],
+      [commentsOfChange('acme/widgets', 12)]: commentsOf('src/render.ts', [
+        comment('c1', bob, 'agent: rename this', { updated: '2026-09-09 00:05:00.000000000' }),
+        comment('c2', bob, '@alice agent: rename this', { updated: '2026-09-09 00:06:00.000000000' })]),
+    })
+    await pollRound(h.ctx)
+    // Bob's bare trigger and @bob trigger are his own agent's; Alice's bare trigger and Bob's @alice trigger address this one.
+    expect(taken(h).map(trigger => trigger.id)).toEqual([
+      key('gerrit-message', 'main', '12', 'm2'), key('gerrit-message', 'main', '12', 'm4'), key('gerrit-comment', 'main', '12', 'c2')])
+    expect(taken(h).every(trigger => trigger.addressed === 'mention')).toBe(true)
+    h.store.close()
+  })
+
   it('keeps only the inline Trigger when an ordinary change message repeats an inline comment of the same review', async () => {
     const h = observingHost()
     started(h)

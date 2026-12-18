@@ -69,7 +69,7 @@ it('posts a change-level message once, signed under personal and plain under ded
     expect(body.notify).toBe('OWNER_REVIEWERS')
     expect(body.omit_duplicate_comments).toBe(true)
     expect(body.message).toBe(personal
-      ? [PREFIX, '改好了。', '—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 `agent:`；直接 @\u200bagent-bot 是找本人。'].join('\n\n')
+      ? [PREFIX, '改好了。', '—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent-bot 的 agent 请写 `@\u200bagent-bot agent:`；直接 @\u200bagent-bot 是找本人。'].join('\n\n')
       : '改好了。')
     // A retry finds the earlier message by its tag and posts nothing new.
     expect(await sendGerrit(host, message(undefined, '改好了。'))).toBe('sent')

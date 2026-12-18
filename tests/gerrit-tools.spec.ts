@@ -382,7 +382,7 @@ it('uploads and binds a ticket change, signs its replies under personal, records
   const message = env.changes.get(101)!.messages.at(-1)!
   expect(message.tag).toBe(`dsh-superagent:${(message.tag ?? '').slice('dsh-superagent:'.length)}`)
   expect(message.tag).toMatch(/^dsh-superagent:[0-9a-f]{32}$/)
-  expect(message.message).toBe([PREFIX, '已修复。', '—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 `agent:`；直接 @\u200bagent-bot 是找本人。'].join('\n\n'))
+  expect(message.message).toBe([PREFIX, '已修复。', '—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent-bot 的 agent 请写 `@\u200bagent-bot agent:`；直接 @\u200bagent-bot 是找本人。'].join('\n\n'))
   expect(reply).toEqual({ message_id: message.id, url: `${WEB}/c/infra/widgets/+/101#message-${message.id}`, reused: false })
   expect(await env.run('t1', 'gerrit_reply', { text: '已修复。' })).toEqual({ ...reply, reused: true })
   expect(env.changes.get(101)!.messages).toHaveLength(1)

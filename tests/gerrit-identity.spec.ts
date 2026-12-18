@@ -5,8 +5,8 @@ import { summons } from '../src/sources/personal-identity.ts'
 
 const PERSONAL: GerritIdentity = { login: 'agent-bot', accountId: 1001, identity: 'personal', trigger: 'agent' }
 const DEDICATED: GerritIdentity = { login: 'svc-superagent', accountId: 1002, identity: 'dedicated', trigger: 'agent' }
-const ZH_FOOTER = `—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent 请在评论开头写 \`agent:\`；直接 @${'\u200b'}agent-bot 是找本人。`
-const EN_FOOTER = `— Posted by DSH superagent on behalf of agent-bot. 👉 To address the agent, start a comment with \`agent:\`; mentioning @${'\u200b'}agent-bot reaches the person.`
+const ZH_FOOTER = `—— 由 DSH superagent 代 agent-bot 发出。👉 找 agent-bot 的 agent 请写 \`@${'\u200b'}agent-bot agent:\`；直接 @${'\u200b'}agent-bot 是找本人。`
+const EN_FOOTER = `— Posted by DSH superagent on behalf of agent-bot. 👉 To reach agent-bot's agent, write \`@${'\u200b'}agent-bot agent:\`; mentioning @${'\u200b'}agent-bot reaches the person.`
 const acct = (id: number) => ({ _account_id: id })
 
 it('prefixes and footers a personal body: [superagent] on its own first line, Meego-style footer in the text\'s language', () => {
@@ -26,8 +26,9 @@ it('prefixes and footers a personal body: [superagent] on its own first line, Me
 
 it('names the configured trigger in the footer, so quoting it addresses nobody', () => {
   const custom = signedBody({ ...PERSONAL, trigger: 'bot' }, 'm1', 'OK')
-  expect(custom).toContain('start a comment with `bot:`')
+  expect(custom).toContain(`write \`@${'\u200b'}agent-bot bot:\``)
   expect(summons(custom, 'bot')).toBe(false)
+  expect(custom).not.toMatch(/@agent-bot\b/)
   expect(signedBody({ ...PERSONAL, login: 'alice', trigger: 'bot' }, 'm1', '好的')).toContain('由 DSH superagent 代 alice 发出')
 })
 

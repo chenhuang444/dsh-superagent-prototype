@@ -4,9 +4,10 @@
  *
  * `dedicated`: the agent has a service account; a message addresses it by `@<login>`, `@<email>` or the pseudonymized
  * `<GERRIT_ACCOUNT_<id>>` template, and everything the account writes is the agent's own.
- * `personal`: the agent acts with the operator's own account; the host tags what it writes (`dsh-superagent:<id>`), a
- * message addresses the agent only by the trigger word and a colon at a line start (after any mentions), and mentioning the
- * operator reaches the person, not the agent.
+ * `personal`: the agent acts with the operator's own account; the host tags what it writes (`dsh-superagent:<id>`). A
+ * trigger line at a line start addresses the agents it names: leading mentions name those people's agents, and a trigger with
+ * no mention addresses the commenter's own agent. A trigger line aimed at another agent is not received at all; mentioning the
+ * operator alone reaches the person, not the agent.
  *
  * Only human, non-agent change messages and inline comments become Triggers. With `observeComments` off only explicitly
  * addressed ones do; with it on, ordinary human comments and change messages also become inferred candidates (or
@@ -19,7 +20,7 @@ import { key, type ChannelRef, type Trigger } from '../core/index.ts'
 import type { GerritAccount } from '../deployment.ts'
 import { parseGerritTime } from '../forge/gerrit-http.ts'
 import { escapeRegExp, sameName } from '../infra/text.ts'
-import { ownWords, summons } from './personal-identity.ts'
+import { ownWords } from './personal-identity.ts'
 
 export const SOURCE = 'gerrit'
 /** The ReviewInput tag prefix of everything the host writes; a Gerrit tag applies to the change message, votes and inline comments. */
@@ -171,25 +172,65 @@ export function mentionsAccount(text: string, agent: GerritIdentity): boolean {
   return agent.accountId != null && new RegExp(`(?<![A-Za-z0-9_])<GERRIT_ACCOUNT_${agent.accountId}>(?![A-Za-z0-9_])`, 'i').test(words)
 }
 /**
- * Gerrit payloads may render mentions as account templates or full email addresses; both count as the mentions a personal
- * trigger line may follow. `summons` only knows `@name` mentions, so rewrite these forms before matching.
+ * How a personal trigger line may name someone: the pseudonymized account template, a full email address, or a `@login`.
+ * A mention is followed by a separator before the trigger word; the trigger line may start with up to three spaces.
  */
-const gerritMentions = (text: string): string => text.replace(/<GERRIT_ACCOUNT_\d+>/gi, '@account')
-  .replace(/@[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+/g, '@account')
+const MENTION_TOKEN = String.raw`(?:<GERRIT_ACCOUNT_\d+>|@[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+|@[A-Za-z0-9_.-]+)`
+const MENTION_SEPARATOR = '[\\s,，、]+'
 /**
- * True when `text` addresses the agent: with `personal` a line starts with the trigger word and a colon (after any
- * mentions, outside quotes and code); with `dedicated` the text (outside code and quotes) mentions `@<login>`, `@<email>` or
- * the pseudonymized `<GERRIT_ACCOUNT_<id>>` template, in any case and at a word boundary.
+ * The mentions written before the trigger on every line that starts with the trigger word (outside quotes and code): one
+ * entry per such line, with the mention tokens it names (an empty list when the trigger starts the line). Undefined when no
+ * line does.
  */
-export function addressesAgent(text: string, agent: GerritIdentity): boolean {
-  return agent.identity === 'personal' ? summons(ownWords(text), agent.trigger, gerritMentions) : mentionsAccount(text, agent)
+function triggerMentions(text: string, trigger: string): string[][] | undefined {
+  if (!trigger) return undefined
+  const line = new RegExp(`^ {0,3}((?:${MENTION_TOKEN}${MENTION_SEPARATOR})*)${escapeRegExp(trigger)}\\s*[:：]`, 'i')
+  const found: string[][] = []
+  for (const item of ownWords(text).split('\n')) {
+    const match = line.exec(item)
+    if (!match) continue
+    found.push([...match[1]!.matchAll(new RegExp(MENTION_TOKEN, 'gi'))].map(part => part[0]))
+  }
+  return found.length ? found : undefined
+}
+/** True when one mention token names `agent`, checking emails as emails so a login prefix inside another address never matches. */
+function mentionIsOperator(mention: string, agent: GerritIdentity): boolean {
+  if (mention.startsWith('<')) return mentionsAccount(mention, agent)
+  if (/^@[^@\s]+@[^@\s]+$/.test(mention)) {
+    const email = mention.slice(1).replace(/[.,;:]+$/, '')
+    return [agent.email, ...(agent.emails ?? [])].filter(Boolean).some(item => sameName(email, item))
+  }
+  return mentionsAccount(mention, agent)
+}
+/** How a Gerrit message or comment addresses the agent, or why it does not. */
+export type GerritAddress = 'addressed' | 'other-agent' | 'owner-only' | 'ordinary'
+/**
+ * Classifies who a change message or inline comment addresses. Under `dedicated`, a mention of the account anywhere
+ * addresses it. Under `personal`, a trigger line addresses the agents it names: its leading mentions, or the comment's own
+ * author when it names none. A trigger line aimed at another agent is `other-agent`; with no trigger line, a message that
+ * mentions the operator is `owner-only` and everything else is `ordinary`.
+ */
+export function addressOf(text: string, agent: GerritIdentity, author?: MaybeActor): GerritAddress {
+  if (agent.identity === 'dedicated') return mentionsAccount(text, agent) ? 'addressed' : 'ordinary'
+  const lines = triggerMentions(text, agent.trigger)
+  if (!lines) return mentionsAccount(text, agent) ? 'owner-only' : 'ordinary'
+  for (const mentions of lines) {
+    if (mentions.length === 0) {
+      if (sameGerritAccount(author, agent)) return 'addressed'
+    } else if (mentions.some(mention => mentionIsOperator(mention, agent))) return 'addressed'
+  }
+  return 'other-agent'
+}
+/** True when `text` addresses this agent (see {@link addressOf}). */
+export function addressesAgent(text: string, agent: GerritIdentity, author?: MaybeActor): boolean {
+  return addressOf(text, agent, author) === 'addressed'
 }
 /**
- * True when, under `personal`, a comment only asks the operator as a person: it mentions the operator's account and does not
- * address the agent. Such a comment is kept for the person unless the agent has joined the change.
+ * True when, under `personal`, a comment only asks the operator as a person: it mentions the operator's account and has no
+ * trigger line naming an agent. Such a comment is kept for the person unless the agent has joined the change.
  */
-export function forOwnerOnly(text: string, agent: GerritIdentity): boolean {
-  return agent.identity === 'personal' && mentionsAccount(text, agent) && !addressesAgent(text, agent)
+export function forOwnerOnly(text: string, agent: GerritIdentity, author?: MaybeActor): boolean {
+  return addressOf(text, agent, author) === 'owner-only'
 }
 /** A label vote in Gerrit's review summary: `Code-Review+2`, `Verified-1`, a custom `Foo-1`, or a removed `-Code-Review`. */
 const VOTE_TOKEN = /^(?:[A-Za-z][A-Za-z0-9_-]*[+-]\d+|-[A-Za-z][A-Za-z0-9_-]*)(?=[\s,;]|$)/
@@ -254,9 +295,9 @@ export interface OrdinaryOptions {
 
 /**
  * The change-level Trigger of a human change message: an addressed one always, and an ordinary one while `observed`.
- * Undefined for system, agent, empty or unaddressed messages when not observing, and for pure votes and review summaries.
- * `meta.addressed` is present only for an addressed message; an ordinary message carries no `addressed` field and its text
- * omits Gerrit's review summary.
+ * Undefined for system, agent, empty or unaddressed messages when not observing, for pure votes and review summaries, and
+ * under `personal` for a trigger line aimed at another agent. `meta.addressed` is present only for an addressed message; an
+ * ordinary message carries no `addressed` field and its text omits Gerrit's review summary.
  */
 export function changeMessageTrigger(message: ChangeMessage, ref: GerritChangeRef, agent: GerritIdentity,
   ordinary: OrdinaryOptions = {}): Trigger | undefined {
@@ -264,10 +305,12 @@ export function changeMessageTrigger(message: ChangeMessage, ref: GerritChangeRe
   if (!isHuman(author, message.tag) || byAgent(author, message.tag, agent)) return undefined
   const raw = message.message ?? ''
   if (!raw.trim()) return undefined
-  const addressed = addressesAgent(raw, agent)
+  const address = addressOf(raw, agent, author)
+  if (address === 'other-agent') return undefined
+  const addressed = address === 'addressed'
   const text = addressed ? raw : ordinary.observed ? reviewMessageText(raw) : undefined
   if (text === undefined) return undefined
-  if (!addressed && forOwnerOnly(raw, agent) && !ordinary.joined) return undefined
+  if (!addressed && address === 'owner-only' && !ordinary.joined) return undefined
   const at = parseGerritTime(message.date) ?? message.date
   const url = `${ref.url}#message-${message.id}`
   return { id: key('gerrit-message', ref.repo.id, String(ref.number), message.id), source: SOURCE,
@@ -279,9 +322,10 @@ export function changeMessageTrigger(message: ChangeMessage, ref: GerritChangeRe
 
 /**
  * The inline-comment Trigger of a human comment: an addressed one always, and an ordinary one while `observed`.
- * Undefined for system, agent, empty or unaddressed comments when not observing. `path` is the `/comments` map key. The
- * reply address carries the comment id and its place, so a reply goes inline there; an ordinary comment has no
- * `addressed` field and asks the operator only until the agent has joined the change.
+ * Undefined for system, agent, empty or unaddressed comments when not observing, and under `personal` for a trigger line aimed
+ * at another agent. `path` is the `/comments` map key. The reply address carries the comment id and its place, so a reply
+ * goes inline there; an ordinary comment has no `addressed` field and asks the operator only until the agent has joined the
+ * change.
  */
 export function commentTrigger(comment: Comment, path: string, ref: GerritChangeRef, agent: GerritIdentity,
   ordinary: OrdinaryOptions = {}): Trigger | undefined {
@@ -289,8 +333,10 @@ export function commentTrigger(comment: Comment, path: string, ref: GerritChange
   if (!isHuman(author, comment.tag) || byAgent(author, comment.tag, agent)) return undefined
   const body = comment.message ?? ''
   if (!body.trim()) return undefined
-  const addressed = addressesAgent(body, agent)
-  if (!addressed && (!ordinary.observed || (forOwnerOnly(body, agent) && !ordinary.joined))) return undefined
+  const address = addressOf(body, agent, author)
+  if (address === 'other-agent') return undefined
+  const addressed = address === 'addressed'
+  if (!addressed && (!ordinary.observed || (address === 'owner-only' && !ordinary.joined))) return undefined
   const place = commentPlace(comment, path)
   const at = parseGerritTime(comment.updated) ?? comment.updated ?? new Date().toISOString()
   const url = `${ref.url}#comment-${comment.id}`

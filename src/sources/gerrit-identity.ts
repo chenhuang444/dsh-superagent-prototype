@@ -6,8 +6,9 @@
  * account's email) addresses it. `personal`: the agent acts with the operator's own account. Every message the host writes
  * starts with the bold `[superagent]` prefix and ends with a visible footer; because Gerrit has no hidden marker that survives
  * everywhere, the host tags its reviews with `dsh-superagent:<id>` (`ReviewInput.tag`, returned as the change message's or
- * inline comment's `tag`), so a message of the account without that tag is the operator's own, and a line that starts with the
- * trigger word and a colon, after any mentions, addresses the agent.
+ * inline comment's `tag`), so a message of the account without that tag is the operator's own. A line that starts with the
+ * trigger word and a colon, after any mentions, addresses the agents it names: leading mentions name those people's agents,
+ * and a trigger with no mention addresses the commenter's own agent; a trigger line aimed at another agent is not received.
  */
 import type { GerritAccount } from '../deployment.ts'
 import { chinese } from './personal-identity.ts'
@@ -47,19 +48,20 @@ export function agentMessage(tag: string | null | undefined, accountId: number |
   if (authedByTag(tag)) return true
   return identity.identity === 'dedicated' && accountId != null && authorId(author) === accountId
 }
-/** The visible footer a `personal` deployment adds under everything the host writes: who wrote it on whose behalf, and how to address the agent rather than the person. */
+/** The visible footer a `personal` deployment adds under everything the host writes: who wrote it on whose behalf, and how to address this agent rather than the person. */
 export function signature(identity: GerritIdentity, text: string): string {
   const { login, trigger } = identity
   return chinese(text)
-    ? `—— 由 DSH superagent 代 ${login} 发出。👉 找 agent 请在评论开头写 \`${trigger}:\`；直接 @${'\u200b'}${login} 是找本人。`
-    : `— Posted by DSH superagent on behalf of ${login}. 👉 To address the agent, start a comment with \`${trigger}:\`; mentioning @${'\u200b'}${login} reaches the person.`
+    ? `—— 由 DSH superagent 代 ${login} 发出。👉 找 ${login} 的 agent 请写 \`@${'\u200b'}${login} ${trigger}:\`；直接 @${'\u200b'}${login} 是找本人。`
+    : `— Posted by DSH superagent on behalf of ${login}. 👉 To reach ${login}'s agent, write \`@${'\u200b'}${login} ${trigger}:\`; mentioning @${'\u200b'}${login} reaches the person.`
 }
 /**
  * A body the host posts on a change: under `personal` the `[superagent]` prefix lies above the text and the footer below it;
  * under `dedicated` the text goes out as written (a service account is distinct, so no prefix or footer). `language` is the
  * text whose language the footer follows (the request a reply answers), the text itself by default. `id` names the write
  * whose tag the caller puts on the `ReviewInput` with {@link gerritTag}; the body carries no hidden marker on Gerrit, and the
- * prefix and footer never address the agent (`agent:` sits in inline code).
+ * prefix and footer never address the agent: the account in the footer has a zero-width space after its `@` and the trigger
+ * sits in inline code.
  */
 export function signedBody(identity: GerritIdentity, id: string, text: string, language = text): string {
   // `id` travels as the ReviewInput tag, not in the body; keeping it here makes one call's id pass through one function.

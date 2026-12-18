@@ -143,7 +143,7 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
   expect(text('orchestrator')).toContain('A Gerrit change ends its ticket when a person submits or abandons it')
   expect(text('subscriptions')).toContain('A verified change submission ends the bound tickets as merged, and an abandonment ends them as closed')
   expect(worker).toContain('pure votes, label changes and system messages never wake you')
-  expect(worker).toContain('addressed comments always reach you')
+  expect(worker).toContain('comments addressed to you always reach you')
   expect(worker).toContain('ordinary human comments may reach you as follow-ups')
   expect(skill).toContain('it ends as closed')
   expect(skill).toContain('the ticket ends as merged')
@@ -171,10 +171,13 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
 it('tells personal and dedicated Gerrit Sessions who addresses them and who signs their comments', () => {
   const worker = text('worker'), communication = text('team/communication'), skill = SKILL_BODY
 
-  // Personal: line-start agent: only; @account is for the person; ordinary comments may reach the agent when observed.
+  // Personal: a trigger line names whose agent it addresses; @account is for the person; ordinary comments may reach the agent when observed.
   const personal = paragraph(worker, 'When $DSH_SUPERAGENT_GERRIT_IDENTITY is personal')
   expect(personal).toContain('$DSH_SUPERAGENT_GERRIT_TRIGGER:')
   expect(personal).toContain('`agent:` by default')
+  expect(personal).toContain('addresses the agents it names')
+  expect(personal).toContain("with no mention it addresses the commenter's own agent")
+  expect(personal).toContain('a trigger line aimed at another agent does not reach you')
   expect(personal).toContain('only @mentions the account is for the person')
   expect(personal).toContain('When the deployment receives ordinary comments, an ordinary human comment or change message on your change can also reach you without that trigger')
   // Everything the host posts is signed under personal; the prefix and footer are outbound only and never in commit messages.
@@ -198,7 +201,9 @@ it('tells personal and dedicated Gerrit Sessions who addresses them and who sign
   expect(commSigning).toContain('outbound signatures only')
   expect(commSigning).toContain('never put either in commit messages or change descriptions')
   const commTriggers = paragraph(communication, "A person's addressed comment wakes you")
-  expect(commTriggers).toContain('under personal identity a message that only mentions the account is for the person')
+  expect(commTriggers).toContain('Under personal identity a trigger line addresses the agents it names')
+  expect(commTriggers).toContain('a trigger line aimed at another agent wakes no one here')
+  expect(commTriggers).toContain('A message that only mentions the account is for the person')
   expect(commTriggers).toContain('ordinary human comment or change message on your change can also reach you as a follow-up')
   expect(commTriggers).toContain('Pure votes, label changes and system messages never wake you')
   expect(commTriggers).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
@@ -208,7 +213,8 @@ it('tells personal and dedicated Gerrit Sessions who addresses them and who sign
   expect(skill).toContain('`[superagent]`')
   expect(skill).toContain('Under dedicated identity')
   expect(skill).toContain('neither `[superagent]` nor the footer')
-  expect(skill).toContain('addressed comments always do')
+  expect(skill).toContain('a trigger line aimed at another agent does not wake you')
+  expect(skill).toContain('comments addressed to the agent always do')
   expect(skill).toContain('ordinary human comments may reach you as follow-ups when the deployment receives them')
   expect(skill).toContain('An unaddressed comment does not resume a ticket whose change merged or was abandoned')
 })
@@ -236,7 +242,10 @@ it('tells Gerrit Sessions how ordinary comments, owner-only comments, merged or 
   expect(dispatch).toContain('when the deployment receives ordinary comments')
   // Owner-only comments stay with the operator unless the agent has joined the change.
   expect(admission).toContain('comments meant only for the operator account (unless the agent has joined the change)')
+  expect(admission).toContain("a trigger line aimed at another agent never becomes a candidate")
   expect(orchestrator).toContain('a comment that only mentions the account stays with the person unless the agent has joined the change')
+  expect(orchestrator).toContain('a trigger line aimed at another agent is not received')
+  expect(subscriptions).toContain('a trigger line aimed at another agent is not received')
   expect(subscriptions).toContain('A comment that only @mentions the account under personal identity is for the person unless the agent has joined the change')
   expect(worker).toContain('a message that only @mentions the account is for the person, not for you')
   expect(communication).toContain('a comment that only @mentions it stays with the person unless the agent has joined the change')

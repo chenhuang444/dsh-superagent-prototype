@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { key } from '../src/core/index.ts'
-import { addressesAgent, authorOf, byAgent, ChangeSchema, changeMessageTrigger, changeRef, commentPlace, commentTrigger, CommentsSchema,
+import { addressOf, addressesAgent, authorOf, byAgent, ChangeSchema, changeMessageTrigger, changeRef, commentPlace, commentTrigger, CommentsSchema,
   forOwnerOnly, gerritChangeUrl, gerritChannel, gerritThread, gerritThreadKey, isHuman, mentionsAccount, parseGerritThread, reviewMessageText,
   sameGerritAccount, type GerritIdentity } from '../src/sources/gerrit-trigger.ts'
 import { AGENT, ALICE, agentAccount, CHANGE_URL, change, comment, GERRIT_URL, message, user } from './fixtures/gerrit.ts'
@@ -12,6 +12,8 @@ const WEB_REF = changeRef(WEB, 7, GERRIT_URL)
 /** The operator's own account with personal identity: alice (account id 1000005 in the fixture). */
 const PERSON: GerritIdentity = { login: 'alice', email: 'alice@example.com', emails: ['alice@example.com'], accountId: ALICE._account_id, identity: 'personal', trigger: 'agent' }
 const PERSONAL_AGENT: GerritIdentity = { ...AGENT, identity: 'personal' }
+/** A colleague of alice, the operator; their account id and email are what mention templates and emails name. */
+const BOB = user('bob')
 
 describe('threads, addresses and pages', () => {
   it('names a change thread by repository and number, the primary repository unprefixed', () => {
@@ -65,26 +67,48 @@ describe('addressing under dedicated identity', () => {
 })
 
 describe('addressing under personal identity', () => {
-  it('accepts the trigger word and a colon at a line start after mentions, but never @owner alone', () => {
-    for (const text of ['agent: fix the margin', '@alice agent: fix', 'hello\nAgent: change it', 'agent：fix', '@bob, agent: please',
-      'agent : spaced', '  agent: indented', '<GERRIT_ACCOUNT_1000005> agent: fix', '@alice@example.com agent: fix', '@bob@example.com agent: fix']) {
-      expect(addressesAgent(text, PERSON), text).toBe(true)
+  it('accepts a trigger line written by the account or naming it, and leaves a trigger line for another agent out', () => {
+    // Alice is the operator; Bob is a colleague.
+    for (const text of ['agent: fix the margin', 'hello\nAgent: change it', 'agent：fix', 'agent : spaced', '  agent: indented']) {
+      expect(addressesAgent(text, PERSON, ALICE), text).toBe(true)
     }
+    for (const text of ['@alice agent: fix', '@ALICE, agent: fix', `<GERRIT_ACCOUNT_${ALICE._account_id}> agent: fix`,
+      '@alice@example.com agent: fix', '@bob @alice agent: fix']) {
+      expect(addressesAgent(text, PERSON, BOB), text).toBe(true)
+    }
+    // A bare trigger is the commenter's own agent: a colleague's is not this one, and neither is one naming someone else.
+    for (const text of ['agent: fix the margin', '@bob, agent: please', '@bob@example.com agent: fix',
+      `<GERRIT_ACCOUNT_${BOB._account_id}> agent: fix`, '@bob\nagent: fix']) {
+      expect(addressesAgent(text, PERSON, BOB), text).toBe(false)
+    }
+    expect(addressesAgent('@bob agent: fix', PERSON, ALICE)).toBe(false)
+    expect(addressesAgent('@bob@example.com agent: fix', PERSON, ALICE)).toBe(false)
+    // Mentioning alice on another line does not redirect a bare trigger written by Bob; a line naming her does.
+    expect(addressesAgent('@alice\nagent: fix', PERSON, BOB)).toBe(false)
+    expect(addressesAgent('@bob agent: x\n@alice agent: y', PERSON, BOB)).toBe(true)
+    expect(addressOf('agent: fix', PERSON, BOB)).toBe('other-agent')
+    expect(addressOf('@bob agent: x', PERSON, ALICE)).toBe('other-agent')
+    expect(addressOf('@bob agent: x\nagent: y', PERSON, BOB)).toBe('other-agent')
+    expect(addressOf('agent: own\n@bob agent: x', PERSON, ALICE)).toBe('addressed')
+    expect(addressOf('@alice agent: fix', PERSON, BOB)).toBe('addressed')
     for (const text of ['@alice can you look?', '@agent-bot old style', 'please agent: fix', '> agent: quoted', '```\nagent: in code\n```',
       '`agent: code`', 'agent without colon', 'hello\n> agent: quoted\ncontinued']) {
-      expect(addressesAgent(text, PERSON), text).toBe(false)
+      expect(addressesAgent(text, PERSON, ALICE), text).toBe(false)
     }
     // A host-written message can only reach the agent through the trigger word, never a mention of the shared account.
     expect(addressesAgent('@alice please check', PERSONAL_AGENT)).toBe(false)
   })
-  it('treats a comment that only mentions the operator as for the owner, unless it also summons the agent', () => {
+  it('treats a comment that only mentions the operator as for the owner, and never owner-only when a trigger names an agent', () => {
     for (const text of ['@alice could you check?', 'hi @alice.', 'mail @alice@example.com', '<GERRIT_ACCOUNT_1000005> take a look', '@ALICE see above']) {
-      expect(forOwnerOnly(text, PERSON), text).toBe(true)
+      expect(forOwnerOnly(text, PERSON, BOB), text).toBe(true)
     }
     for (const text of ['agent: fix', '@alice agent: fix', '@alice@example.com agent: fix', '@bob could you check?', '`@alice` in code',
       '> @alice quoted', '@alice-bot check']) {
-      expect(forOwnerOnly(text, PERSON), text).toBe(false)
+      expect(forOwnerOnly(text, PERSON, ALICE), text).toBe(false)
     }
+    // A trigger line for another agent is dropped as that agent's rather than kept as an owner-only comment.
+    expect(forOwnerOnly('agent: fix', PERSON, BOB)).toBe(false)
+    expect(forOwnerOnly('@bob agent: fix', PERSON, ALICE)).toBe(false)
     // Under dedicated the account is the agent's own and there is no owner-only meaning.
     expect(forOwnerOnly('@agent-bot check', AGENT)).toBe(false)
     expect(mentionsAccount('@alice check', PERSON)).toBe(true)
@@ -138,8 +162,28 @@ describe('change messages as Triggers', () => {
     expect(owner).toMatchObject({ human: true, addressed: 'mention', actor: { source: 'gerrit', id: 'alice' }, text: 'agent: fix the margin' })
     expect(changeMessageTrigger(message('m2', ALICE, 'just a remark'), MAIN_REF, PERSON)).toBeUndefined()
     expect(changeMessageTrigger(message('m3', ALICE, 'agent: fix', { tag: 'dsh-superagent:outbox-1' }), MAIN_REF, PERSON)).toBeUndefined()
-    expect(changeMessageTrigger(message('m4', user('bob'), 'agent: fix'), MAIN_REF, PERSON)).toMatchObject({ actor: { id: 'bob' } })
-    expect(changeMessageTrigger(message('m5', ALICE, '@alice could you check?'), MAIN_REF, PERSON)).toBeUndefined()
+    // A colleague's bare trigger is for the colleague's own agent; naming alice is what reaches this one.
+    expect(changeMessageTrigger(message('m4', BOB, 'agent: fix'), MAIN_REF, PERSON)).toBeUndefined()
+    expect(changeMessageTrigger(message('m5', BOB, '@alice agent: fix'), MAIN_REF, PERSON))
+      .toMatchObject({ addressed: 'mention', actor: { source: 'gerrit', id: 'bob' } })
+    expect(changeMessageTrigger(message('m6', BOB, '@bob agent: fix'), MAIN_REF, PERSON)).toBeUndefined()
+    expect(changeMessageTrigger(message('m7', ALICE, '@bob agent: fix'), MAIN_REF, PERSON)).toBeUndefined()
+    expect(changeMessageTrigger(message('m8', ALICE, '@alice could you check?'), MAIN_REF, PERSON)).toBeUndefined()
+  })
+  it('drops a colleague\'s other-agent trigger under personal even when ordinary comments are observed', () => {
+    const observed = { observed: true }
+    // A bare trigger from Bob is Bob's own agent, not alice's, and not an ordinary comment either.
+    expect(changeMessageTrigger(message('m1', BOB, 'agent: fix the margin'), MAIN_REF, PERSON, observed)).toBeUndefined()
+    expect(changeMessageTrigger(message('m2', BOB, '@bob agent: fix the margin'), MAIN_REF, PERSON, observed)).toBeUndefined()
+    expect(changeMessageTrigger(message('m3', ALICE, '@bob agent: fix the margin'), MAIN_REF, PERSON, observed)).toBeUndefined()
+    // Naming alice on the trigger line reaches her agent; the commenter's own trigger still reaches alice's agent too.
+    expect(changeMessageTrigger(message('m4', BOB, '@alice agent: fix the margin'), MAIN_REF, PERSON, observed))
+      .toMatchObject({ addressed: 'mention', actor: { source: 'gerrit', id: 'bob' } })
+    expect(changeMessageTrigger(message('m5', ALICE, 'agent: fix the margin'), MAIN_REF, PERSON, observed))
+      .toMatchObject({ addressed: 'mention', actor: { source: 'gerrit', id: 'alice' } })
+    expect(changeMessageTrigger(message('m6', BOB, 'please fix the margin'), MAIN_REF, PERSON, observed))
+      .toMatchObject({ actor: { source: 'gerrit', id: 'bob' } })
+    expect(changeMessageTrigger(message('m6', BOB, 'please fix the margin'), MAIN_REF, PERSON, observed)).not.toHaveProperty('addressed')
   })
   it('uses the impersonated real author when only it is reported, and names an account without a username by its id', () => {
     const real = changeMessageTrigger(message('m1', undefined, '@agent-bot hi', { real_author: ALICE }), MAIN_REF, AGENT)!
@@ -219,6 +263,11 @@ describe('ordinary comments under observation', () => {
     // Addressed inline comments stay explicit.
     expect(commentTrigger(comment('c8', ALICE, 'agent: rename this'), 'src/render.ts', MAIN_REF, PERSON, observed))
       .toMatchObject({ addressed: 'mention' })
+    // A colleague's bare trigger is Bob's own agent, dropped even while observed; naming alice reaches hers.
+    expect(commentTrigger(comment('c9', BOB, 'agent: rename this'), 'src/render.ts', MAIN_REF, PERSON, observed)).toBeUndefined()
+    expect(commentTrigger(comment('c10', BOB, '@alice agent: rename this'), 'src/render.ts', MAIN_REF, PERSON, observed))
+      .toMatchObject({ addressed: 'mention', actor: { source: 'gerrit', id: 'bob' } })
+    expect(commentTrigger(comment('c11', ALICE, '@bob agent: rename this'), 'src/render.ts', MAIN_REF, PERSON, observed)).toBeUndefined()
   })
   it('leaves comments that only mention the operator for the person unless the agent has joined', () => {
     const observed = { observed: true }
@@ -271,6 +320,10 @@ describe('inline comments as Triggers', () => {
     expect(owner).toMatchObject({ human: true, addressed: 'mention', text: 'src/render.ts:43\n\nagent: rename this', actor: { source: 'gerrit', id: 'alice' } })
     expect(commentTrigger(comment('c2', ALICE, 'agent: rename this', { tag: 'dsh-superagent:outbox-1' }), 'src/render.ts', MAIN_REF, PERSON)).toBeUndefined()
     expect(commentTrigger(comment('c3', ALICE, '@alice take a look'), 'src/render.ts', MAIN_REF, PERSON)).toBeUndefined()
+    // Bob's bare trigger is his own agent; naming alice reaches this one.
+    expect(commentTrigger(comment('c4', BOB, 'agent: rename this'), 'src/render.ts', MAIN_REF, PERSON)).toBeUndefined()
+    expect(commentTrigger(comment('c5', BOB, '@alice agent: rename this'), 'src/render.ts', MAIN_REF, PERSON))
+      .toMatchObject({ addressed: 'mention', actor: { source: 'gerrit', id: 'bob' } })
   })
 })
 
