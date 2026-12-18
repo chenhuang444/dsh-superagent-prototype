@@ -31,7 +31,7 @@ import { pause, pollThreads as pollEach } from './poll.ts'
 export const GerritConfigSchema = GerritAccountsSchema.extend({
   pollSeconds: z.number().int().min(60).max(3600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
-  observeComments: z.boolean().default(false),
+  observeComments: z.boolean().default(true),
 }).strict()
 export type GerritConfig = z.infer<typeof GerritConfigSchema>
 const USERNAME = '[A-Za-z0-9_.\\-]+'
@@ -46,7 +46,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 export const gerritKind: SourceKind<GerritConfig> = {
   kind: SOURCE,
   title: { zh: 'Gerrit', en: 'Gerrit' },
-  description: { zh: '智能体的 Gerrit 账号；默认只接收明确找它的变更消息和行内评论（行首写触发词加冒号，或 @ 服务账号），以及已订阅变更的合并与放弃；打开接收普通评论后，普通评论也可成为候选或跟进。', en: 'The agent\'s Gerrit account; by default receives only change messages and inline comments that explicitly address it (the trigger word and a colon at a line start, or a mention of the service account), plus merges and abandonments of subscribed changes; with ordinary comments received, ordinary comments can also become candidates or follow-ups.' },
+  description: { zh: '智能体的 Gerrit 账号；接收明确找它的变更消息和行内评论（行首写触发词加冒号，或 @ 服务账号），默认也接收普通评论（是否成为候选由准入表决定；已跟票或已订阅变更上的普通评论作为跟进交给对应工单），以及已订阅变更的合并与放弃。', en: 'The agent\'s Gerrit account; receives change messages and inline comments that explicitly address it (the trigger word and a colon at a line start, or a mention of the service account), ordinary comments by default (the admission table decides candidates; ordinary comments on a followed or subscribed change reach its tickets as follow-ups), and merges and abandonments of subscribed changes.' },
   schema: GerritConfigSchema,
   fields: [
     { key: 'url', type: 'text', pattern: GERRIT_URL, label: { zh: 'Gerrit 地址', en: 'Gerrit address' },
@@ -78,9 +78,9 @@ export const gerritKind: SourceKind<GerritConfig> = {
         { value: 'personal', label: { zh: '我本人的账号（personal）', en: 'My own account (personal)' } }],
       hint: { zh: 'dedicated：专门建的服务账号（建议加入 Gerrit 的 Service Users 组）；@ 它的用户名、邮箱或 <GERRIT_ACCOUNT_id> 就是找智能体，它写的一切都算智能体的。personal：智能体用你本人的账号，写出的内容带 [superagent] 前缀、署名和 dsh-superagent 标签，找智能体要在行首写触发词加冒号；@ 你是找你本人。两种身份下推送和所有写操作都经宿主代理，执行器没有 Gerrit 凭据。保存后重启 dsh-superagent。', en: 'dedicated: a service account made for it (preferably in Gerrit\'s Service Users group); mentioning its username, email or <GERRIT_ACCOUNT_id> addresses the agent, and everything it writes counts as the agent\'s. personal: the agent acts with your own account and marks and signs what it writes with a [superagent] prefix and dsh-superagent tag; people address it with the trigger word and a colon at a line start, and mentioning you reaches you. With either identity every push and write is host-mediated; workers get no Gerrit credential. Saving restarts dsh-superagent.' } },
     { key: 'trigger', type: 'text', pattern: '[A-Za-z][A-Za-z0-9_\\-]{0,31}', label: { zh: '触发词', en: 'Trigger' },
-      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体，例如 agent: 把间距改成 8px。引用和代码里的不算；默认普通评论不会唤醒智能体，打开“接收普通评论与变更消息”后才会成为候选。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses the agent, as in agent: set the gap to 8px. Quotes and code do not count; ordinary comments do not wake the agent by default, and become candidates only when Receive ordinary comments and change messages is on.' } },
+      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体，例如 agent: 把间距改成 8px。引用和代码里的不算；普通评论默认也会接收，但不带这个词的评论不算明确请求，只由准入表决定是否成为推断的候选。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses the agent, as in agent: set the gap to 8px. Quotes and code do not count; ordinary comments are received by default, but a comment without this word never makes an explicit request and only the admission table decides whether it becomes an inferred candidate.' } },
     { key: 'observeComments', type: 'switch', label: { zh: '接收普通评论与变更消息', en: 'Receive ordinary comments and change messages' },
-      hint: { zh: '打开后，未明确找智能体的普通变更消息和行内评论也会收到，由策略的接收表决定是否成为候选；已跟票或已订阅变更上的普通评论会作为跟进交给对应工单。纯投票、标签变化、系统消息和只 @ 本人的评论仍不唤醒（智能体已参与该变更时除外）。从打开时开始，不读以前的评论。', en: 'Ordinary change messages and inline comments that do not address the agent are received too, and the Policy\'s admission table decides whether they become candidates; ordinary comments on a followed or subscribed change reach its tickets as follow-ups. Pure votes, label changes, system messages and comments meant only for the account holder still do not wake the agent (unless the agent has joined the change). Starts when switched on; earlier comments are not read.' } },
+      hint: { zh: '默认打开。打开后，未明确找智能体的普通变更消息和行内评论也会收到，由策略的接收表决定是否成为候选；已跟票或已订阅变更上的普通评论会作为跟进交给对应工单。关闭后只接收明确找智能体的消息。纯投票、标签变化、系统消息和只 @ 本人的评论仍不唤醒（智能体已参与该变更时除外）。从打开时开始，不读以前的评论。', en: 'On by default. Ordinary change messages and inline comments that do not address the agent are received too, and the Policy\'s admission table decides whether they become candidates; ordinary comments on a followed or subscribed change reach its tickets as follow-ups. Off, only messages that address the agent are received. Pure votes, label changes, system messages and comments meant only for the account holder still do not wake the agent (unless the agent has joined the change). Starts when switched on; earlier comments are not read.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
   ],
@@ -112,7 +112,7 @@ export const gerritKind: SourceKind<GerritConfig> = {
     schema: z.object({ allowed: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_.-]+$/) }).strict()).default([]) }).strict(),
     fields: [{ key: 'allowed', type: 'rows', label: { zh: '能发起工作的 Gerrit 账号', en: 'Gerrit accounts that may originate work' },
       columns: [{ key: 'id', type: 'text', label: { zh: '用户名', en: 'Username' }, pattern: USERNAME }] }],
-    explicit: { zh: '名单里的账号在变更消息或行内评论里 @ 智能体账号（服务账号的用户名、邮箱或 <GERRIT_ACCOUNT_id>）；用本人账号时是在行首写触发词加冒号（默认 `agent:`）。普通评论不算明确请求，打开接收普通评论后只能成为推断的候选；纯投票和标签变化不算。', en: 'An account on the list mentions the agent\'s account in a change message or inline comment (the service account\'s username, email or <GERRIT_ACCOUNT_id>); with an own account, writes the trigger word and a colon at a line start (`agent:` by default). Ordinary comments never make an explicit request and become inferred candidates only when ordinary comments are received; pure votes and label changes do not count.' },
+    explicit: { zh: '名单里的账号在变更消息或行内评论里 @ 智能体账号（服务账号的用户名、邮箱或 <GERRIT_ACCOUNT_id>）；用本人账号时是在行首写触发词加冒号（默认 `agent:`）。普通评论不算明确请求，接收普通评论时只能成为推断的候选；纯投票和标签变化不算。', en: 'An account on the list mentions the agent\'s account in a change message or inline comment (the service account\'s username, email or <GERRIT_ACCOUNT_id>); with an own account, writes the trigger word and a colon at a line start (`agent:` by default). Ordinary comments never make an explicit request and become inferred candidates only when ordinary comments are received; pure votes and label changes do not count.' },
     rows(stored) {
       const config = GerritConfigSchema.partial().parse(stored)
       const observed = config.observeComments === true

@@ -25,7 +25,7 @@ const FeishuConfigSchema = FeishuBotSchema.extend({
     .refine(chats => new Set(chats.map(chat => chat.chatId)).size === chats.length, 'Duplicate chat IDs')
     .default([]),
   directMessages: z.boolean().default(true),
-  otherChats: z.enum(['none', 'mentions', 'all']).default('none'),
+  otherChats: z.enum(['none', 'mentions', 'all']).default('mentions'),
 }).strict()
 export type FeishuConfig = z.infer<typeof FeishuConfigSchema>
 export const feishuKind: SourceKind<FeishuConfig> = {
@@ -43,8 +43,8 @@ export const feishuKind: SourceKind<FeishuConfig> = {
         { key: 'chatId', type: 'text', label: { zh: '群', en: 'Chat' }, pattern: 'oc_[a-zA-Z0-9]+', choose: { zh: '选择机器人已加入的群', en: 'Choose a chat the bot has joined' }, refresh: { zh: '刷新群列表', en: 'Refresh chats' } },
         { key: 'listen', type: 'select', label: { zh: '接收', en: 'Receive' }, options: [{ value: 'mentions', label: { zh: '仅 @', en: '@ only' } }, { value: 'all', label: { zh: '全部消息', en: 'All' } }] },
       ] },
-    { key: 'otherChats', type: 'select', label: { zh: '其他群', en: 'Other chats' }, options: [{ value: 'none', label: { zh: '不接收', en: 'Not received' } }, { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }, { value: 'all', label: { zh: '全部消息', en: 'All' } }],
-      hint: { zh: '机器人已加入、但没列在上面的群。“仅 @”接收那里 @ 机器人的消息；“全部消息”也接收其余消息、补收群历史，需要机器人有读取全部消息的权限。谁的消息能发起工作看策略里的准入。', en: 'Chats the bot has joined that are not listed above. "@ only" receives messages there that mention the bot; "All" also receives the rest and recovers chat history, and needs the bot to have permission to read all messages. Whose messages may originate work is the Policy\'s admission.' } },
+    { key: 'otherChats', type: 'select', wide: true, label: { zh: '其他群', en: 'Other chats' }, options: [{ value: 'none', label: { zh: '不接收', en: 'Not received' } }, { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }, { value: 'all', label: { zh: '全部消息', en: 'All' } }],
+      hint: { zh: '默认仅 @。机器人已加入、但没列在上面的群：“仅 @”接收那里 @ 机器人的消息；“全部消息”也接收其余消息、补收群历史，需要机器人有读取全部消息的权限；“不接收”忽略这些群。谁的消息能发起工作看策略里的准入。', en: 'On by default, @ only. Chats the bot has joined that are not listed above: "@ only" receives messages there that mention the bot; "All" also receives the rest and recovers chat history, and needs the bot to have permission to read all messages; "Not received" ignores those chats. Whose messages may originate work is the Policy\'s admission.' } },
     { key: 'directMessages', type: 'switch', label: { zh: '接收私聊', en: 'Direct messages' } },
     { key: 'readPageSize', type: 'number', advanced: true, min: 1, max: 50, label: { zh: '每页消息数', en: 'Messages per page' }, hint: { zh: '智能体读取线程和群历史时，每页的消息数。', en: 'Messages per page when agents read Threads and chat history.' } },
     { key: 'linkTimeoutMs', type: 'number', advanced: true, min: 1, max: 90000, label: { zh: '原消息链接的查询时限 / 毫秒', en: 'Original message link time limit / ms' },

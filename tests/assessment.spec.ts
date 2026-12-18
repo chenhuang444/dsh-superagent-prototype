@@ -326,7 +326,9 @@ it('shows repositories and source_repo only to a multi-repository assessment, an
 })
 
 it('accepts several repositories as a requirement group and refuses an unknown repository before creating any ticket', async () => {
-  const s = setup('inferred', undefined, gitlabContext(), { deployment: testMultiRepoDeployment(), mode: 'auto' })
+  const rules: Rule[] = [{ id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
+    { id: 'visual', name: 'Visual', enabled: true, instruction: 'Fix colors.' }]
+  const s = setup('inferred', undefined, gitlabContext(), { deployment: testMultiRepoDeployment(), mode: 'auto', rules })
   s.engine.receive(gitlabIssue('web')); s.engine.evaluateDue()
   const base = { trigger_id: 'issue-1', decision: 'accept', title: 'Fix login', worktree_name: 'fix-login', scope: 'fix the login',
     reason: 'Explicit request', intent_evidence: '"please fix both"', acknowledgement: '收到。',

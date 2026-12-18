@@ -182,7 +182,10 @@ async function drive(host: Host) {
   await run(master, 'orchestrator_eval', { trigger_id: proposal.id })
   const proactive = (await run(master, 'orchestrator_eval_decide', { trigger_id: proposal.id, decision: 'accept', title: '文案修订', worktree_name: 'copy-fix',
     scope: '改副标题', reason: 'explicit copy change', intent_evidence: 'quoted', acknowledgement: '收到，把副标题改成“浏览网页”。',
-    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+    // A Feishu candidate is judged on the six enabled rules that apply to Feishu (the review rules apply only to code hosts).
+    rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' },
+      { rule_id: 'plan-change', matched: false, reason: 'no plan change' }, { rule_id: 'api-change', matched: false, reason: 'no API change' },
+      { rule_id: 'research', matched: false, reason: 'not a question' }, { rule_id: 'bug-triage', matched: false, reason: 'not a bug report' }],
     direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'it names the text' } })).ticket as { ticket_id: string }
   const b = proactive.ticket_id
   await runtime.idle()
@@ -389,7 +392,8 @@ it('enforces the word limits the text states', async () => {
 })
 
 /** The enabled rules' lines of the main Session's Policy section, as the settings hold them now. */
-const ruleLines = () => host.runtime.store.settings().policy.rules.filter(rule => rule.enabled).map(rule => `- ${rule.name} (${rule.id}): ${rule.instruction}`)
+const ruleLines = () => host.runtime.store.settings().policy.rules.filter(rule => rule.enabled).map(rule =>
+  `- ${rule.name} (${rule.id}${rule.kind === 'answer' ? ', answer' : rule.matchIsRequest ? ', match is the request' : ''}): ${rule.instruction}`)
 it.each(['orchestrator', 'worker'] as const)('keeps the %s within its character budget', role => {
   const ids = role === 'orchestrator' ? [host.runtime.masterId] : [sessions.workerA, sessions.workerB]
   // Strip machine-dependent variable values (such as directory paths), and the team's rules, before measuring prompt length.
@@ -412,6 +416,7 @@ it('lists in the main Session\'s Policy section exactly the enabled rules, as th
   const text = host.sections.get(host.runtime.masterId)!({}), at = text.indexOf('## Policy')
   const listed = text.slice(at, text.indexOf('\n\n', at)).split('\n').filter(line => line.startsWith('- '))
   expect(listed).toEqual(ruleLines())
-  // The drive disabled the visual rule and changed the copy rule's instruction.
-  expect(listed).toEqual([expect.stringMatching(/^- .* \(copy\): .*Keep the wording short\.$/)])
+  // The drive disabled the visual rule and changed the copy rule's instruction; the other built-in rules stay listed.
+  expect(listed.map(line => /^- .*? \(([a-z-]+)(?:, [^)]+)?\):/.exec(line)?.[1])).toEqual(['copy', 'plan-change', 'api-change', 'research', 'bug-triage', 'review-fix', 'design-question'])
+  expect(listed[0]).toMatch(/^- Copy fixes \(copy\): .*Keep the wording short\.$/)
 })

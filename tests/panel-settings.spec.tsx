@@ -38,6 +38,9 @@ it('grants an Executor more of the profile\'s tools under one note on the risk',
 })
 
 it('saves the Eval block on the Policy settings and the Executor with its execution environment on the Execution settings, each against its own revision', async () => {
+  // Start from the old defaults, so choosing auto and changing the workers below are real edits.
+  server.settings = { ...server.settings, eval: { ...server.settings.eval, mode: 'observe' },
+    executor: { ...server.settings.executor, maxWorkers: 3 } }
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
@@ -103,17 +106,18 @@ it('shows save and discard only while a settings block has edits, at the end of 
   expect(all('.dt-savebar')).toHaveLength(0)
   await type(field<HTMLInputElement>(zh.maxWorkers), '6')
   expect(all('.dt-savebar')).toHaveLength(1)
-  await type(field<HTMLInputElement>(zh.maxWorkers), '3')
+  // Typing the saved default 5 again leaves nothing to save.
+  await type(field<HTMLInputElement>(zh.maxWorkers), '5')
   expect(all('.dt-savebar')).toHaveLength(0)
   await type(field<HTMLInputElement>(zh.maxWorkers), '6')
   await click(zh.discard)
   expect(all('.dt-savebar')).toHaveLength(0)
   // A save submitted from a field keeps the focus there; one from the bar hands it to the block when the bar closes.
   const workers = field<HTMLInputElement>(zh.maxWorkers)
-  await type(workers, '5')
+  await type(workers, '6')
   workers.focus()
   await act(async () => { workers.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
-  expect(server.settings.executor.maxWorkers).toBe(5)
+  expect(server.settings.executor.maxWorkers).toBe(6)
   expect(document.activeElement).toBe(workers)
   await type(workers, '4')
   const save = find(zh.save)

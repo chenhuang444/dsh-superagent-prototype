@@ -545,7 +545,10 @@ describe('routing and assessing repositories', () => {
     expect(evaluated).not.toHaveProperty('source_repo')
     const decision = await h.runTool(h.runtime.masterId, 'orchestrator_eval_decide', { trigger_id: proposal.id, decision: 'accept', title: '文案修订',
       worktree_name: 'copy-fix', scope: '改副标题', reason: 'explicit copy change', intent_evidence: 'quoted', acknowledgement: '收到，把副标题改成“浏览网页”。',
-      rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+      // A Feishu candidate is judged on the six enabled rules that apply to Feishu (the review rules apply only to code hosts).
+      rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'copy change' }, { rule_id: 'visual', matched: false, reason: 'not visual' },
+        { rule_id: 'plan-change', matched: false, reason: 'no plan change' }, { rule_id: 'api-change', matched: false, reason: 'no API change' },
+        { rule_id: 'research', matched: false, reason: 'not a question' }, { rule_id: 'bug-triage', matched: false, reason: 'not a bug report' }],
       direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'it names the text' },
       repos: [{ repo_id: 'web' }, { repo_id: 'proto', role: 'context' }] })
     await h.runtime.idle()

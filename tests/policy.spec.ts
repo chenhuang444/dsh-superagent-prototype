@@ -1,20 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RULES, RuleSchema, SettingsSchema, assessmentOutcome, enabledRules, policyEffects, ruleApplies, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, listedBot, type Settings } from '../src/policy.ts'
+import { ADMISSION_DEFAULTS } from '../src/admission.ts'
 import type { MandateBasis } from '../src/core/index.ts'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind } from '../src/sources/github.ts'
+import { gitlabKind } from '../src/sources/gitlab.ts'
+import { gerritKind } from '../src/sources/gerrit.ts'
 import type { Thread, Ticket, Trigger } from '../src/core/index.ts'
 
 const MEMBER = 'ou_alice'
 const CHAT = 'oc_team'
 const OBSERVED = 'oc_1111111111111111111111111111'
-const feishuSource = (config: { chats: { chatId: string; listen: 'mentions' | 'all' }[]; directMessages: boolean }, enabled = true) => ({ enabled, config })
+const feishuSource = (config: { chats: { chatId: string; listen: 'mentions' | 'all' }[]; directMessages: boolean; otherChats?: 'none' | 'mentions' | 'all' }, enabled = true) => ({ enabled, config })
+// Unlisted chats are explicitly not received here; the built-in default ("mentions") is asserted under 'built-in defaults'.
 const base = SettingsSchema.parse({
   policy: { sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'Alice' }] } } },
   eval: { mode: 'auto' },
-  sources: { feishu: feishuSource({ chats: [{ chatId: CHAT, listen: 'mentions' }, { chatId: OBSERVED, listen: 'all' }], directMessages: true }) },
+  sources: { feishu: feishuSource({ chats: [{ chatId: CHAT, listen: 'mentions' }, { chatId: OBSERVED, listen: 'all' }], directMessages: true, otherChats: 'none' }) },
 })
 function setup(settings: Settings = base) {
   const sources = new SourceRegistry(() => settings)
@@ -51,6 +55,51 @@ describe('source scope', () => {
     expect(setup({ ...base, sources: { ...base.sources, github: { enabled: false, config: {} } } }).sources.scope(github('anyone'))).toEqual({ listened: false, reason: 'source_disabled' })
   })
 })
+describe('built-in defaults', () => {
+  it('starts new settings with every built-in rule enabled, auto acceptance, five workers and no models, tiers or extra tools', () => {
+    const fresh = SettingsSchema.parse({})
+    expect(fresh.policy.rules.map(rule => [rule.id, rule.enabled])).toEqual([['copy', true], ['visual', true], ['plan-change', true], ['api-change', true],
+      ['research', true], ['bug-triage', true], ['review-fix', true], ['design-question', true]])
+    expect(fresh.eval.mode).toBe('auto')
+    expect(fresh.executor.maxWorkers).toBe(5)
+    expect(fresh.eval.model).toBeNull()
+    expect(fresh.executor.model).toBeNull()
+    expect(fresh.executor.tiers).toEqual([])
+    expect(fresh.eval.extraTools).toEqual([])
+    expect(fresh.executor.extraTools).toEqual([])
+  })
+  it('receives ordinary comments on every code host and mention-only other chats by default, with the other receive switches off', () => {
+    expect(feishuKind.schema.parse({})).toMatchObject({ chats: [], directMessages: true, otherChats: 'mentions' })
+    expect(githubKind.schema.parse({})).toMatchObject({ observeIssues: false, observePulls: false, observeComments: true, observeCi: false })
+    expect(gitlabKind.schema.parse({})).toMatchObject({ observeIssues: false, observeMergeRequests: false, observeComments: true, observeCi: false })
+    expect(gerritKind.schema.parse({})).toMatchObject({ observeComments: true })
+    const fresh = SettingsSchema.parse({})
+    const sources = new SourceRegistry(() => fresh)
+    sources.register(feishuKind); sources.register(githubKind); sources.register(gitlabKind); sources.register(gerritKind)
+    expect(sources.scope({ source: 'feishu', meta: { chatId: 'oc_other', direct: false, mentioned: true } })).toEqual({ listened: true, observed: false, row: 'other' })
+    expect(sources.scope({ source: 'github', meta: { kind: 'conversation', number: 1, isPr: true } })).toEqual({ listened: true, observed: true, row: 'comments' })
+    expect(sources.scope({ source: 'gitlab', meta: { kind: 'note', iid: 1 } })).toEqual({ listened: true, observed: true, row: 'comments' })
+    expect(sources.scope({ source: 'gerrit', meta: { kind: 'comments' } })).toEqual({ listened: true, observed: true, row: 'comments' })
+  })
+  it('defaults the admission table to inferring messages that address the agent, and ignoring an unlisted sender\'s unaddressed message', () => {
+    expect(ADMISSION_DEFAULTS).toEqual({ listedUnaddressed: 'inferred', unlistedAddressed: 'inferred', unlistedUnaddressed: 'ignore' })
+    const stranger = { source: 'feishu', id: 'ou_stranger' }
+    // A listed sender's unaddressed message in an observed chat, an unlisted sender's mention, and an unlisted sender's direct message are inferred candidates.
+    expect(policy.gate(unaddressed({ meta: { chatId: OBSERVED, direct: false, mentioned: false } }), thread(), []))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', cell: 'listedUnaddressed', observation: { mode: 'auto' } } })
+    expect(policy.gate(feishu({ actor: stranger }), thread(), []))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', cell: 'unlistedAddressed', observation: { mode: 'auto' } } })
+    expect(policy.gate(feishu({ actor: stranger, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } }), thread(), []))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', row: 'direct', cell: 'unlistedAddressed', observation: { mode: 'auto' } } })
+    // An unlisted sender's unaddressed message in an observed chat stays ignored unless its cell is set to inferred.
+    const quiet = unaddressed({ actor: stranger, meta: { chatId: OBSERVED, direct: false, mentioned: false } })
+    expect(policy.gate(quiet, thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    const open = SettingsSchema.parse({ ...base, policy: { ...base.policy, sources: { ...base.policy.sources,
+      feishu: { ...base.policy.sources.feishu!, admission: { [OBSERVED]: { unlistedUnaddressed: 'inferred' } } } } } })
+    expect(setup(open).policy.gate(quiet, thread(), []))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', cell: 'unlistedUnaddressed', observation: { mode: 'auto' } } })
+  })
+})
 describe('gate', () => {
   it('grants explicit strength when the sender is allowed in its Source\'s part and the Source marked the Trigger addressed', () => {
     expect(policy.gate(feishu(), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'addressed', source: 'feishu', sender: 'Alice', addressed: 'mention', scope: { chatId: CHAT } } })
@@ -58,8 +107,10 @@ describe('gate', () => {
     // GitHub logins compare without case; the entry's id names the sender when it has no display name.
     expect(policy.gate(github('alice', 'mention'), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { source: 'github', sender: 'Alice' } })
   })
-  it('checks each Source\'s own list: a Feishu id allows nothing on GitHub', () => {
-    expect(policy.gate(github(MEMBER, 'mention'), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+  it('checks each Source\'s own list: a Feishu id is not an allowed GitHub account', () => {
+    // Not on GitHub's list, so the mention is only an inferred candidate through the admission table, never an explicit request.
+    expect(policy.gate(github(MEMBER, 'mention'), thread(), [])).toEqual({ admissible: true, strength: 'inferred',
+      basis: { source: 'github', scope: { number: 1, isPr: true }, via: 'admission', cell: 'unlistedAddressed', addressed: 'mention', observation: { mode: 'auto' } } })
     expect(allowedSender(base, { source: 'github', id: 'ALICE' })).toEqual({ id: 'Alice' })
     expect(allowedSender(base, { source: 'feishu', id: 'Alice' })).toBeUndefined()
     expect(anyoneAllowed(base)).toBe(true)
@@ -82,12 +133,21 @@ describe('gate', () => {
     expect(policy.gate(observed, thread(), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', observation: { mode: 'auto' } } })
     expect(setup({ ...base, eval: { ...base.eval, mode: 'off' } }).policy.gate(observed, thread(), [])).toEqual({ admissible: false, reason: 'no_mention' })
   })
-  it('admits no direct message from a sender the Source\'s part does not allow, not even as a follow-up', () => {
-    expect(policy.gate(feishu({ actor: { source: 'feishu', id: 'ou_guest' }, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } }), thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+  it('lends an unlisted sender\'s direct message no follow-up strength, and ignores it where the direct row says so', () => {
+    const guest = feishu({ actor: { source: 'feishu', id: 'ou_guest' }, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } })
+    // By default the unlisted-addressed cell admits it as an inferred candidate from the table, not as a follow-up on the Thread's Ticket.
+    expect(policy.gate(guest, thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred',
+      basis: { via: 'admission', row: 'direct', cell: 'unlistedAddressed', observation: { mode: 'auto' } } })
+    // With the direct row's unlisted-addressed cell set to ignore, the Thread's Ticket lends it no follow-up either.
+    const strict = setup({ ...base, policy: { ...base.policy, sources: { ...base.policy.sources,
+      feishu: { ...base.policy.sources.feishu!, admission: { direct: { unlistedAddressed: 'ignore' } } } } } })
+    expect(strict.policy.gate(guest, thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
   })
-  it('rejects automated messages, unknown senders without a Thread, and allowed senders who did not address the agent', () => {
+  it('rejects automated messages, unknown senders where the table ignores them, and allowed senders who did not address the agent', () => {
     expect(policy.gate(feishu({ human: false }), thread(), [])).toEqual({ admissible: false, reason: 'not_human' })
-    expect(policy.gate(feishu({ actor: { source: 'feishu', id: 'ou_guest' } }), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    const strict = setup({ ...base, policy: { ...base.policy, sources: { ...base.policy.sources,
+      feishu: { ...base.policy.sources.feishu!, admission: { [CHAT]: { unlistedAddressed: 'ignore' } } } } } })
+    expect(strict.policy.gate(feishu({ actor: { source: 'feishu', id: 'ou_guest' } }), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     expect(policy.gate(unaddressed({ meta: { chatId: CHAT, direct: false, mentioned: false } }), thread(), [])).toEqual({ admissible: false, reason: 'no_mention' })
   })
 })
@@ -103,10 +163,14 @@ describe('admission table', () => {
     const { addressed: _addressed, ...rest } = message
     return rest
   }
-  it('reproduces the behaviour before the table with every cell unset', () => {
+  it('applies the defaults with every cell unset: an unlisted sender who addresses the agent becomes an inferred candidate', () => {
     expect(policy.gate(inChat(OBSERVED, MEMBER, false), thread(), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', row: OBSERVED, cell: 'listedUnaddressed', observation: { mode: 'auto' } } })
-    expect(policy.gate(inChat(CHAT, STRANGER), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
-    expect(policy.gate(feishu({ actor: { source: 'feishu', id: STRANGER }, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } }), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    expect(policy.gate(inChat(CHAT, STRANGER), thread(), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', row: CHAT, cell: 'unlistedAddressed', observation: { mode: 'auto' } } })
+    expect(policy.gate(feishu({ actor: { source: 'feishu', id: STRANGER }, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } }), thread(), []))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'admission', row: 'direct', cell: 'unlistedAddressed', observation: { mode: 'auto' } } })
+    // Setting the cell to ignore keeps the unlisted sender out.
+    expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'ignore' } })).policy.gate(inChat(CHAT, STRANGER), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    expect(setup(withTable({ direct: { unlistedAddressed: 'ignore' } })).policy.gate(feishu({ actor: { source: 'feishu', id: STRANGER }, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } }), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     // A listed sender who addresses the agent makes an explicit request whatever the table says.
     expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'ignore' } })).policy.gate(inChat(CHAT), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit' })
   })
@@ -116,7 +180,9 @@ describe('admission table', () => {
     expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'inferred' } })).policy.gate(inChat(CHAT, STRANGER), thread(), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { cell: 'unlistedAddressed' } })
     expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'inferred' } }, {}, 'off')).policy.gate(inChat(CHAT, STRANGER), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     expect(setup(withTable({ direct: { unlistedAddressed: 'explicit' } })).policy.gate(feishu({ actor: { source: 'feishu', id: STRANGER }, addressed: 'direct', meta: { chatId: 'p2p', direct: true, mentioned: false } }), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { row: 'direct', cell: 'unlistedAddressed' } })
-    expect(setup(withTable({ [OBSERVED]: { unlistedAddressed: 'explicit' } })).policy.gate(inChat(CHAT, STRANGER), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    // A cell applies only to its own row: an explicit cell on OBSERVED leaves CHAT's unlisted-addressed cell at ignore here.
+    expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'ignore' }, [OBSERVED]: { unlistedAddressed: 'explicit' } })).policy.gate(inChat(CHAT, STRANGER), thread(), []))
+      .toEqual({ admissible: false, reason: 'not_a_member' })
   })
   it('ignores a listed sender\'s unaddressed message where the row says so, and never reads the table for messages the chat does not receive', () => {
     expect(setup(withTable({ [OBSERVED]: { listedUnaddressed: 'ignore' } })).policy.gate(inChat(OBSERVED, MEMBER, false), thread(), [])).toEqual({ admissible: false, reason: 'admission_ignored' })
@@ -142,7 +208,7 @@ describe('admission table', () => {
       basis: { via: 'admission', row: 'other', cell: 'unlistedUnaddressed', observation: { mode: 'auto' } } })
     expect(others.policy.gate(inChat('oc_elsewhere', STRANGER), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit',
       basis: { row: 'other', cell: 'unlistedAddressed' } })
-    // Leaving the unaddressed cell at its default ignores it, and Eval off admits no inferred candidate.
+    // Leaving the unlisted-unaddressed cell at its default ignores it, and Eval off admits no inferred candidate.
     expect(setup(withTable({ other: { unlistedAddressed: 'explicit' } }, { otherChats: 'all' })).policy
       .gate(inChat('oc_elsewhere', STRANGER, false), thread(), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     expect(setup(withTable({ other: { unlistedUnaddressed: 'inferred' } }, { otherChats: 'all' }, 'off')).policy
@@ -151,7 +217,8 @@ describe('admission table', () => {
     const row = (config: Record<string, unknown>) => feishuKind.policy!.rows!(config).find(item => item.id === 'other')!
     expect(row({ otherChats: 'all' })).toMatchObject({ note: { en: 'All' }, cells: { listedUnaddressed: true, unlistedAddressed: true, unlistedUnaddressed: true } })
     expect(row({ otherChats: 'mentions' })).toMatchObject({ note: { en: '@ only' }, cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } })
-    expect(row({})).toMatchObject({ note: { en: 'Not received' }, cells: { listedUnaddressed: false, unlistedAddressed: false, unlistedUnaddressed: false } })
+    // A new card defaults to "@ only" for other chats.
+    expect(row({})).toMatchObject({ note: { en: '@ only' }, cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } })
   })
   it('admits no inferred follow-up while Eval is off, as no other inferred candidate, and still a listed sender\'s', () => {
     const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
@@ -256,7 +323,8 @@ describe('revalidating a Mandate from the admission table', () => {
     const chats = item.scope === 'none' ? [] : [{ chatId: CHAT, listen: item.scope }]
     const settings = SettingsSchema.parse({
       eval: { mode: item.mode },
-      sources: { feishu: feishuSource({ chats, directMessages: true }) },
+      // Other chats receive nothing, so 'none' means the chat is unreceived; the listed chat's row carries mentions or all.
+      sources: { feishu: feishuSource({ chats, directMessages: true, otherChats: 'none' }) },
       policy: {
         rules: [{ id: 'copy', name: 'Copy', enabled: item.rule, instruction: 'x' }],
         sources: { feishu: { allowed: item.listed ? [{ id: SENDER }] : [], admission: { [CHAT]: Object.fromEntries(cells.map(cell => [cell, grant(cell)])) } } },
@@ -277,7 +345,7 @@ describe('revalidate and version', () => {
     expect(policy.revalidate(mandate)).toBe(true)
     const nobody = { ...base, policy: { ...base.policy, sources: {} } }
     expect(setup(nobody).policy.revalidate(mandate)).toBe(false)
-    const silent = { ...base, sources: { feishu: feishuSource({ chats: [], directMessages: true }) } }
+    const silent = { ...base, sources: { feishu: feishuSource({ chats: [], directMessages: true, otherChats: 'none' }) } }
     expect(setup(silent).policy.revalidate(mandate)).toBe(false)
     // A Mandate from before the gate recorded how it admitted a Trigger holds while its sender is listed and the Source listens.
     const listed: MandateBasis = { via: 'listed', source: 'feishu', scope: { chatId: CHAT, direct: false }, sender: 'Alice' }
@@ -414,23 +482,26 @@ describe('rule judgements', () => {
     const once = { ...assessment, rule_assessments: [assessment.rule_assessments[0]!, { rule_id: 'visual', matched: false, reason: 'no colors' }] }
     expect(assessmentOutcome(once, parsed, 'inferred')).toMatchObject({ kind: 'accept', rules: ['copy'] })
   })
-  it('gives new settings the plan change, API change, research, review-fix and design-question rules switched off, so an assessment judges only the others', () => {
+  it('gives new settings all eight rules enabled, so an assessment judges each of them', () => {
     const { rules } = SettingsSchema.parse({ eval: { mode: 'auto' } }).policy
-    expect(rules.map(rule => [rule.id, rule.enabled])).toEqual([['copy', true], ['visual', true], ['plan-change', false], ['api-change', false],
-      ['research', false], ['bug-triage', false], ['review-fix', false], ['design-question', false]])
+    expect(rules.map(rule => [rule.id, rule.enabled])).toEqual([['copy', true], ['visual', true], ['plan-change', true], ['api-change', true],
+      ['research', true], ['bug-triage', true], ['review-fix', true], ['design-question', true]])
     expect(rules.find(rule => rule.id === 'research')!.kind).toBe('answer')
     const review = rules.find(rule => rule.id === 'review-fix')!, design = rules.find(rule => rule.id === 'design-question')!
-    expect(review).toMatchObject({ name: 'Review fixes', enabled: false, sources: ['github', 'gitlab', 'gerrit'] })
+    expect(review).toMatchObject({ name: 'Review fixes', enabled: true, sources: ['github', 'gitlab', 'gerrit'] })
     expect(review.kind).toBeUndefined()
     expect(review.matchIsRequest).toBeUndefined()
-    expect(design).toMatchObject({ name: 'Design questions', enabled: false, kind: 'answer', sources: ['github', 'gitlab', 'gerrit'] })
+    expect(design).toMatchObject({ name: 'Design questions', enabled: true, kind: 'answer', sources: ['github', 'gitlab', 'gerrit'] })
     expect(design.matchIsRequest).toBeUndefined()
     // The texts reach the Gerrit prompt too, so they name no code host or review workflow of another forge.
     for (const rule of [review, design]) expect(rule.instruction).not.toMatch(/GitHub|GitLab|\bPRs?\b|\bMRs?\b|pull request|merge request/i)
     const direction = { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: 'asked' }
     const assessment = { decision: 'accept' as const, direction, title: 'Fix', scope: 'small', reason: 'asked', intent_evidence: 'quote',
-      rule_assessments: [{ rule_id: 'copy', matched: true, reason: 'typo' }, { rule_id: 'visual', matched: false, reason: 'no' }] }
+      rule_assessments: rules.map(rule => ({ rule_id: rule.id, matched: rule.id === 'copy', reason: rule.id === 'copy' ? 'typo' : 'not this rule' })) }
     expect(assessmentOutcome(assessment, SettingsSchema.parse({ eval: { mode: 'auto' } }), 'inferred')).toMatchObject({ kind: 'accept', rules: ['copy'] })
+    // Judging only the first two rules no longer covers the built-in set.
+    expect(() => assessmentOutcome({ ...assessment, rule_assessments: assessment.rule_assessments.slice(0, 2) },
+      SettingsSchema.parse({ eval: { mode: 'auto' } }), 'inferred')).toThrow('Exactly one assessment for every enabled rule')
   })
   it('accepts a question under answer rules alone without implementation intent, and keeps change rules to a settled direction', () => {
     const parsed = SettingsSchema.parse({ eval: { mode: 'auto' }, policy: { rules: [{ id: 'copy', name: 'Copy', enabled: true, instruction: 'Fix typos.' },
@@ -465,9 +536,9 @@ describe('rule judgements', () => {
     }
     expect(() => RuleSchema.parse({ id: 'x', name: 'X', enabled: true, matchIsRequest: 'yes', instruction: 'y' })).toThrow()
   })
-  it('ships a bug triage rule, off, whose match is the request and that names no deployment', () => {
+  it('ships a bug triage rule, on by default, whose match is the request and that names no deployment', () => {
     const rule = DEFAULT_RULES.find(item => item.id === 'bug-triage')!
-    expect(rule).toMatchObject({ enabled: false, matchIsRequest: true })
+    expect(rule).toMatchObject({ enabled: true, matchIsRequest: true })
     expect(rule.kind).toBeUndefined()
     expect(rule.instruction).not.toMatch(/https?:|\.cn\b|\.com\b/)
   })
@@ -624,12 +695,16 @@ describe('bots and events without a sender', () => {
     const { policy } = setup(observing({ observeComments: true }))
     expect(policy.gate(comment, thread(), [])).toMatchObject({ admissible: true, strength: 'inferred',
       basis: { via: 'bot', source: 'github', sender: 'dependabot[bot]', row: 'comments', observation: { mode: 'auto' } } })
+    // Comments are observed by default, so a listed bot's unaddressed comment is received without its switch being named.
+    expect(setup(observing({})).policy.gate(comment, thread(), [])).toMatchObject({ admissible: true, strength: 'inferred',
+      basis: { via: 'bot', source: 'github', sender: 'dependabot[bot]', row: 'comments' } })
+    // With the comments switch off, an unaddressed bot comment is not received.
+    expect(setup(observing({ observeComments: false })).policy.gate(comment, thread(), [])).toEqual({ admissible: false, reason: 'not_human' })
     // A bot that addresses the agent still makes no explicit request; on a Thread with tickets it is no follow-up either.
     expect(policy.gate({ ...comment, addressed: 'mention' }, thread(['ticket']), [ticket])).toMatchObject({ strength: 'inferred',
       basis: { via: 'bot', addressed: 'mention' } })
     expect(policy.gate({ ...comment, actor: { source: 'github', id: 'renovate[bot]' } }, thread(), [])).toEqual({ admissible: false,
       reason: 'not_human' })
-    expect(setup(observing({})).policy.gate(comment, thread(), [])).toEqual({ admissible: false, reason: 'not_human' })
     expect(setup(observing({ observeComments: true }, {}, 'off')).policy.gate(comment, thread(), [])).toEqual({ admissible: false,
       reason: 'admission_ignored' })
   })
@@ -692,11 +767,21 @@ describe('bots and events without a sender', () => {
     const github = (meta: Record<string, unknown>) => ({ source: 'github', meta })
     expect(sources.scope(github({ kind: 'issue', number: 3 }))).toEqual({ listened: true, observed: true, row: 'issues' })
     expect(sources.scope(github({ kind: 'pull', number: 4, isPr: true }))).toEqual({ listened: true, observed: false, row: 'pulls' })
-    expect(sources.scope(github({ kind: 'inline', number: 4 }))).toEqual({ listened: true, observed: false, row: 'comments' })
+    // Comments are observed by default, so the comment scope is observed without its switch being named.
+    expect(sources.scope(github({ kind: 'inline', number: 4 }))).toEqual({ listened: true, observed: true, row: 'comments' })
     expect(sources.scope(github({ ci: true, branch: 'main' }))).toEqual({ listened: true, observed: false, row: 'ci' })
     expect(sources.scope(github({ ci: true, number: 4 }))).toEqual({ listened: true, observed: false })
     const rows = githubKind.policy!.rows!({ observeIssues: true })
     expect(rows.map(row => [row.id, row.cells])).toEqual([
+      ['issues', { listedUnaddressed: true, unlistedAddressed: true, unlistedUnaddressed: true }],
+      ['pulls', { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false }],
+      ['comments', { listedUnaddressed: true, unlistedAddressed: true, unlistedUnaddressed: true }],
+      ['ci', { listedUnaddressed: false, unlistedAddressed: false, unlistedUnaddressed: false }]])
+    // With the comments switch off, the comment scope is received only when addressed.
+    const strict = setup(observing({ observeIssues: true, observeComments: false }))
+    expect(strict.sources.scope(github({ kind: 'inline', number: 4 }))).toEqual({ listened: true, observed: false, row: 'comments' })
+    const off = githubKind.policy!.rows!({ observeIssues: true, observeComments: false })
+    expect(off.map(row => [row.id, row.cells])).toEqual([
       ['issues', { listedUnaddressed: true, unlistedAddressed: true, unlistedUnaddressed: true }],
       ['pulls', { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false }],
       ['comments', { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false }],

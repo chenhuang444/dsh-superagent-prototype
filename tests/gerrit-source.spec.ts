@@ -195,7 +195,8 @@ describe('observing ordinary comments', () => {
   })
 
   it('clears the recorded observation time while ordinary comments are off', async () => {
-    const h = gerritHost()
+    // Ordinary comments are received by default; this test turns them off explicitly.
+    const h = gerritHost({ observeComments: false })
     started(h)
     h.store.set(KV.gerrit.observeComments, SINCE)
     gerritApi({ [queryOf('acme/widgets', SINCE)]: [] })
@@ -581,21 +582,22 @@ describe('source health and registration', () => {
 })
 
 describe('policy, find, facts and environment', () => {
-  it('admits addressed comments by default and opens the unaddressed cells when ordinary comments are observed', () => {
+  it('receives ordinary comments by default and keeps the unaddressed cells addressed-only while ordinary comments are off', () => {
     const config = gerritKind.schema.parse({})
-    expect(config.observeComments).toBe(false)
-    expect('observeComments' in gerritKind.schema.parse({ observeComments: true })).toBe(true)
-    expect(gerritKind.scope!({ meta: { kind: 'comment' } }, config)).toEqual({ listened: true, observed: false, row: 'comments' })
-    expect(gerritKind.scope!({ meta: { kind: 'message' } }, config)).toEqual({ listened: true, observed: false, row: 'comments' })
-    const observed = gerritKind.schema.parse({ observeComments: true })
-    expect(gerritKind.scope!({ meta: { kind: 'comment' } }, observed)).toEqual({ listened: true, observed: true, row: 'comments' })
-    expect(gerritKind.scope!({ meta: { kind: 'message' } }, observed)).toEqual({ listened: true, observed: true, row: 'comments' })
+    expect(config.observeComments).toBe(true)
+    expect(gerritKind.schema.parse({ observeComments: false }).observeComments).toBe(false)
+    expect(gerritKind.scope!({ meta: { kind: 'comment' } }, config)).toEqual({ listened: true, observed: true, row: 'comments' })
+    expect(gerritKind.scope!({ meta: { kind: 'message' } }, config)).toEqual({ listened: true, observed: true, row: 'comments' })
+    const addressedOnly = gerritKind.schema.parse({ observeComments: false })
+    expect(gerritKind.scope!({ meta: { kind: 'comment' } }, addressedOnly)).toEqual({ listened: true, observed: false, row: 'comments' })
+    expect(gerritKind.scope!({ meta: { kind: 'message' } }, addressedOnly)).toEqual({ listened: true, observed: false, row: 'comments' })
     expect(gerritKind.policy!.schema.parse({ allowed: [{ id: 'alice' }] })).toEqual({ allowed: [{ id: 'alice' }] })
     expect(() => gerritKind.policy!.schema.parse({ allowed: [{ id: 'not a user' }] })).toThrow()
+    // Ordinary comments are observed by default, so every cell of the admission row is open.
     expect(gerritKind.policy!.rows!({})).toEqual([{ id: 'comments', label: { zh: '变更消息与行内评论', en: 'Change messages and inline comments' },
-      note: { zh: '仅明确找智能体', en: 'Addressed only' }, cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } }])
-    expect(gerritKind.policy!.rows!({ observeComments: true })).toEqual([{ id: 'comments', label: { zh: '变更消息与行内评论', en: 'Change messages and inline comments' },
       note: { zh: '全部', en: 'All' }, cells: { listedUnaddressed: true, unlistedAddressed: true, unlistedUnaddressed: true } }])
+    expect(gerritKind.policy!.rows!({ observeComments: false })).toEqual([{ id: 'comments', label: { zh: '变更消息与行内评论', en: 'Change messages and inline comments' },
+      note: { zh: '仅明确找智能体', en: 'Addressed only' }, cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } }])
     expect(gerritKind.policy!.explicit.en).toContain('agent:')
     expect(gerritKind.policy!.explicit.en).toContain('<GERRIT_ACCOUNT_id>')
     expect(gerritKind.policy!.explicit.en).toContain('Ordinary comments')
