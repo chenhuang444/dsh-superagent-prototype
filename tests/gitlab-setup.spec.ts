@@ -301,7 +301,8 @@ describe('additional GitLab servers', () => {
   }
   it('resolves additional servers with their own account, projects, glab and web address, after the primary server', async () => {
     const calls: string[][] = []
-    const deployment = await resolveGitlab(machine(), withServers(), fakeTwo(twoAnswers(), calls), path)
+    const deployment = await resolveGitlab(machine(), withServers({ servers: [server({ description: 'Legacy app', prepare: 'prepare-legacy', cleanup: 'cleanup-legacy' })] }),
+      fakeTwo(twoAnswers(), calls), path)
     expect(calls.map(argv => argv[4])).toEqual(['user', 'projects/acme%2Fwidgets', 'projects/acme%2Fweb', 'personal_access_tokens/self',
       'user', 'projects/legacy%2Fapp', 'projects/legacy%2Fweb', 'personal_access_tokens/self'])
     expect(deployment).toMatchObject({ forge: 'gitlab', repository: 'acme/widgets', forges: ['gitlab'],
@@ -318,7 +319,8 @@ describe('additional GitLab servers', () => {
     expect(deployment.repos).toEqual([
       { id: 'main', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/widgets', projectId: 42, defaultBranch: 'main', web: 'https://gitlab.example.com' },
       { id: 'web', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/web', projectId: 43, defaultBranch: 'main', web: 'https://gitlab.example.com' },
-      { id: 'legacy', forge: 'gitlab', source: 'gitlab', connection: 'legacy', project: 'legacy/app', projectId: 101, defaultBranch: 'main', web: OLD_URL },
+      { id: 'legacy', forge: 'gitlab', source: 'gitlab', connection: 'legacy', project: 'legacy/app', projectId: 101, defaultBranch: 'main', web: OLD_URL,
+        description: 'Legacy app', prepare: 'prepare-legacy', cleanup: 'cleanup-legacy' },
       { id: 'legacy-web', forge: 'gitlab', source: 'gitlab', connection: 'legacy', project: 'legacy/web', projectId: 102, defaultBranch: 'main', web: OLD_URL,
         description: 'Legacy frontend' },
     ])

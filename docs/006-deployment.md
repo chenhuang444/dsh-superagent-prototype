@@ -425,8 +425,10 @@ The GitLab Source can connect several GitLab servers at once, each with its own 
 | Server id | Lowercase letters, digits and `-`, starting with a letter, at most 32 characters; read-only once saved. It is both the connection id for this server and the repository id of its primary project. `main`, `ci`, `issues`, `merge_requests`, `commits` and `gitlab` are reserved |
 | Server address | `https://host[:port]` without a path or trailing slash. Every server must use a different address |
 | Primary project | The server's primary project as `group/name`, with every subgroup. It may repeat a project path on another server: different servers are different projects |
+| Description | Optional, at most 500 characters. Tells assessments and the main Session what this server's primary project holds, such as "iOS native app"; put keywords here |
 | Agent glab | The glab wrapper signed in to the agent account on this server; it should differ from the primary server's. Personal identity also needs a worker glab |
 | Identity, Worker glab, Trigger | The same meanings as on the primary server, chosen for this server's account. The trigger word can differ per server |
+| Prepare command, Cleanup command | Optional. Non-empty commands override the global Execution commands for this server's primary project; empty falls back to the global ones. Other repositories on this server set their own under **Repositories on other servers** |
 
 Each additional server has its own glab account and wrapper: repeat the [Agent GitLab account](#agent-gitlab-account) or [Personal access token mode (GitLab)](#personal-access-token-mode-gitlab) steps for the old server's host, with its own `GLAB_CONFIG_DIR` and `--hostname <old host>` login; a project or group access token must be created on that server. In personal mode, that server's **Worker glab** is its own read-only wrapper, and its **Trigger** word may be set separately. Repositories on an additional server other than its primary project are added under **Repositories on other servers**. Each has a repository id, the server id it belongs to (`connection`), a project, an optional description and optional prepare/cleanup commands. Repository ids are unique across the whole deployment and are how cards, Thread keys, read resources, run variables and notices name the repository; a repository on an additional server is always prefixed with its id, such as `legacy!12` for an MR or `legacy#7` for an Issue, and its originals are read as `gitlab/legacy/merge_requests/12`. The additional server's primary project itself uses the server id as its repository id.
 
@@ -443,7 +445,9 @@ gitlab:
       - id: legacy
         url: https://gitlab.legacy.example.com
         project: legacy/app
+        description: Legacy app
         cli: /home/me/.local/bin/glab-agent-legacy
+        prepare: git -C /srv/legacy-app worktree add "$DSH_SUPERAGENT_DIR" ...
     extraRepos:
       - id: legacy-web
         connection: legacy

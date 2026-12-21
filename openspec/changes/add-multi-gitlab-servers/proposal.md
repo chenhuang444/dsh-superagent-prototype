@@ -4,7 +4,7 @@
 
 ## What Changes
 
-- **配置模型**：GitLab Source 保留主服务器现有一组字段（`url`、`project`、`cli`、`identity`、`workerCli`、`trigger`、`repos`），新增 `servers`（其他 GitLab 服务器：`id`、`url`、`project`、`cli`、`identity`、`workerCli`、`trigger`）和 `extraRepos`（其他服务器上的其他仓库：`id`、`connection`、`project`、`description`、`prepare`、`cleanup`）。服务器 `id` 同时是连接 id 和该服务器主项目的仓库 id。
+- **配置模型**：GitLab Source 保留主服务器现有一组字段（`url`、`project`、`cli`、`identity`、`workerCli`、`trigger`、`repos`），新增 `servers`（其他 GitLab 服务器：`id`、`url`、`project`、`description`、`cli`、`identity`、`workerCli`、`trigger`、`prepare`、`cleanup`）和 `extraRepos`（其他服务器上的其他仓库：`id`、`connection`、`project`、`description`、`prepare`、`cleanup`）。服务器 `id` 同时是连接 id 和该服务器主项目的仓库 id。
 - **解析与仓库目录**：`resolveGitlab` 先解析主服务器，再按 `servers` 顺序逐台解析各服务器及其 `extraRepos`；每台服务器有独立的 `GitlabAccount`、连接、glab、身份、触发词、项目权限和 token 检查。`Deployment.gitlabAccounts` 保存其他服务器账号；`connections` 包含每个 GitLab 服务器。仓库 id 在整个部署内唯一；跨服务器允许相同项目路径；服务器地址必须互不相同。新增服务端 id、主机重复、未知 `connection` 等 setup 错误及中英文文案。
 - **按仓库的服务器路由**：`gitlabForRepo`/`gitlabAccountsOf` 按仓库的 `connection` 选择账号；`Commands` 用该账号的 glab、host 和项目 id；`gitlab_*` 工具、MR 读取/认领、end notice（`<repo>!<iid>` 与正确服务器链接）、acknowledgement 完成、`orchestrator_read` 资源、worker 的 `gitlab` 变量、`source_repo` 与候选选择都跟随仓库所属服务器。GitLab Source 统一轮询全部服务器，各仓库继续使用独立游标、Thread、Trigger id 和 KV 键。
 - **worker 环境**：一个 `glab` shim 按命令参数里的 host/仓库 URL、当前仓库 `origin`、最后主服务器选择对应服务器的 glab 并设置 `GITLAB_HOST`；git 配置包含每台服务器的 credential helper 与 URL 重写；`verify` 逐台检查。personal 模式下任一服务器为 personal 即安装 pre-push guard。`gh` 失败提示与 blocked hint 在多服务器时不再只提主账号。

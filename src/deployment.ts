@@ -81,10 +81,13 @@ export const GitlabServerConfigSchema = z.object({
   id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a lowercase id of letters, digits and -, starting with a letter'),
   url: z.string().trim().regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?)?$/, 'https://host[:port], without a path or trailing slash').default(''),
   project: z.string().trim().regex(/^([A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+)?$/, 'group/name').default(''),
+  description: z.string().trim().max(LIMITS.repoDescription).optional(),
   cli: z.string().trim().default(''),
   identity: z.enum(['dedicated', 'personal']).default('dedicated'),
   workerCli: z.string().trim().default(''),
   trigger: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, 'a word of letters, digits, _ and -').default('agent'),
+  prepare: z.string().max(LIMITS.prepareCommand).optional(),
+  cleanup: z.string().max(LIMITS.prepareCommand).optional(),
 })
 export type GitlabServerConfig = z.infer<typeof GitlabServerConfigSchema>
 /** A companion repository of another GitLab server: a companion repository plus the server id it belongs to. */
@@ -533,6 +536,10 @@ interface GitlabConnectionSpec {
   identity: GitlabIdentityKind
   workerCli: string
   trigger: string
+  /** For an additional server's primary project: what it holds and its prepare/cleanup command overrides. */
+  description?: string
+  prepare?: string
+  cleanup?: string
   /** This connection's companion repositories, from `repos` (primary) or `extraRepos` (an additional server). */
   companions: readonly GitlabRepoConfig[]
   /** The additional server's configured id, absent for the primary server; used to name it in setup errors. */
@@ -603,8 +610,14 @@ async function resolveGitlabConnection(machine: Machine, spec: GitlabConnectionS
     ? { ...common, identity: 'personal', ...await resolveWorker(machine, spec.workerCli, call, cli, { id: agent.id, login }, host, path) }
     : { ...common, identity: 'dedicated', ...await dedicatedExpiry(api) }
   const account: ForgeAccount = { kind: 'gitlab', login, email, repository, web: url }
+  // An additional server's primary project may carry its own description and prepare/cleanup commands; the primary
+  // server's main repository keeps using the global Execution commands, as before.
+  const primaryExtra: GitlabRepoConfig = { id: primaryId, project: repository,
+    ...spec.description !== undefined ? { description: spec.description } : {},
+    ...spec.prepare !== undefined ? { prepare: spec.prepare } : {},
+    ...spec.cleanup !== undefined ? { cleanup: spec.cleanup } : {} }
   return { account: resolved, forgeAccount: account, connection: { id: spec.id, forge: 'gitlab', source: 'gitlab', account, web: url },
-    repos: [gitlabRepo(primaryId, repository, access, url, spec.id), ...extras] }
+    repos: [gitlabRepo(primaryId, repository, access, url, spec.id, primaryExtra), ...extras] }
 }
 /**
  * Verify the agent's glab account on the configured GitLab server and its Developer (push) access to the configured project

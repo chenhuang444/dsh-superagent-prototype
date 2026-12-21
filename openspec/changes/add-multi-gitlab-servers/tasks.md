@@ -1,6 +1,6 @@
 ## 1. 配置与解析
 
-- [x] 1.1 `src/deployment.ts`：新增 `GitlabServerConfigSchema`、`GitlabExtraRepoConfigSchema`、`servers`、`extraRepos` 与 `Deployment.gitlabAccounts`；`gitlabOf`/`gitlabForRepo`/`gitlabAccountsOf`/`accountOfRepo` helpers。
+- [x] 1.1 `src/deployment.ts`：新增 `GitlabServerConfigSchema`、`GitlabExtraRepoConfigSchema`、`servers`、`extraRepos` 与 `Deployment.gitlabAccounts`；服务器主项目的可选 `description`/`prepare`/`cleanup`；`gitlabOf`/`gitlabForRepo`/`gitlabAccountsOf`/`accountOfRepo` helpers。
 - [x] 1.2 `resolveGitlab`：主服务器解析顺序与错误保持不变；新增服务器 id/host/connection/全局仓库 id 校验；逐台解析服务器与 `extraRepos`；合并 connections/repos/gitlabAccounts；新增 setup 错误码与中英文文案。
 - [x] 1.3 `setupChangedActive`/`setupFields`：`servers`、`extraRepos` 参与 setup 变更与重启判断；`tests/deployment.spec.ts` 覆盖。
 

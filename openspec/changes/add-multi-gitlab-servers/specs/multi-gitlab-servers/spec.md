@@ -2,10 +2,10 @@
 
 ### Requirement: 多 GitLab 服务器配置
 
-GitLab Source SHALL 接受可选 `servers` 与 `extraRepos` 配置：`servers` 每项包含 `id`、`url`、`project`、`cli`、`identity`、`workerCli` 与 `trigger`；`extraRepos` 每项包含 `id`、`connection`、`project` 及可选 `description`、`prepare`、`cleanup`。`servers` 与 `extraRepos` 默认均为空数组；未配置时 GitLab Source 的行为、键与提示词与旧版一致。
+GitLab Source SHALL 接受可选 `servers` 与 `extraRepos` 配置：`servers` 每项包含 `id`、`url`、`project`、`cli`、`identity`、`workerCli` 与 `trigger`，及可选 `description`、`prepare`、`cleanup`（作用于该服务器的主项目）；`extraRepos` 每项包含 `id`、`connection`、`project` 及可选 `description`、`prepare`、`cleanup`。`servers` 与 `extraRepos` 默认均为空数组；未配置时 GitLab Source 的行为、键与提示词与旧版一致。
 
 - 服务器 `id` SHALL 匹配小写 id 规则，在部署内唯一，且不得为 `main`、`ci`、`issues`、`merge_requests`、`commits` 或 `gitlab`；它同时作为该服务器的连接 id 与主项目仓库 id。
-- `extraRepos.connection` SHALL 指向一个已配置的 `servers[].id`；`extraRepos[].id` 与全部服务器 id、主服务器 `repos[].id`、`main` 在部署内唯一。
+- 服务器条目的 `description`、`prepare`、`cleanup` SHALL 出现在该服务器主项目对应的仓库记录中，空值不覆盖全局命令；`extraRepos.connection` SHALL 指向一个已配置的 `servers[].id`；`extraRepos[].id` 与全部服务器 id、主服务器 `repos[].id`、`main` 在部署内唯一。
 - 各服务器 `url` 的 host（含端口）SHALL 互不相同，且与主服务器不同。
 - 同一服务器内部，主项目与 `extraRepos`、以及彼此之间项目 canonical path 不得重复；不同服务器之间允许相同项目路径。
 

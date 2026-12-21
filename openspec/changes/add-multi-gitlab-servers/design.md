@@ -30,11 +30,11 @@
 `GitlabAccountsSchema` 新增：
 
 ```ts
-servers: GitlabServerConfigSchema[]   // id, url, project, cli, identity, workerCli, trigger
+servers: GitlabServerConfigSchema[]   // id, url, project, description?, cli, identity, workerCli, trigger, prepare?, cleanup?
 extraRepos: GitlabExtraRepoConfigSchema[] // id, connection, project, description?, prepare?, cleanup?
 ```
 
-- 主服务器继续使用 `url`/`project`/`cli`/`identity`/`workerCli`/`trigger` 与 `repos`；`servers` 不嵌套 `repos`，其他服务器的仓库统一放在 `extraRepos` 并用 `connection` 指向服务器 `id`。`RowsField` 不支持嵌套 rows，这样复用现有卡片 UI；主服务器的 `repos` 保持不变，避免破坏已有面板和测试。
+- 主服务器继续使用 `url`/`project`/`cli`/`identity`/`workerCli`/`trigger` 与 `repos`；`servers` 不嵌套 `repos`，其他服务器的仓库统一放在 `extraRepos` 并用 `connection` 指向服务器 `id`；服务器条目上的可选 `description`/`prepare`/`cleanup` 作用于该服务器的主项目（主服务器的 `main` 仍无 per-repo 覆盖，沿用全局命令）。`RowsField` 不支持嵌套 rows，这样复用现有卡片 UI；主服务器的 `repos` 保持不变，避免破坏已有面板和测试。
 - 服务器 `id` 同时是连接 id 和该服务器主项目的仓库 id；`id` 保留 `main`、`ci`、`issues`、`merge_requests`、`commits`、`gitlab`。`extraRepos` 的 `id` 在整个部署内唯一，且不得与任何服务器 id 或其他仓库 id 冲突。
 - 选择固定字段而不是把 GitLab 改造成“多 Source 实例”：Source id 继续是 `gitlab`，`source`/Thread/Trigger/policy 语义不变，`gitlab_*` 工具、GitLab 提示词、skill 与规则 `sources: ['gitlab']` 对两台服务器同时生效；避免一次巨大的 SourceRegistry/策略多实例改造，并保留跨服务器需求组。
 

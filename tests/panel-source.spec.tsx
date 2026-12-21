@@ -167,7 +167,8 @@ it('edits the GitLab Source\'s companion repositories as labeled cards and saves
 
 it('edits an additional GitLab server and its repositories, and saves them with the Source', async () => {
   useGitlabSource({
-    servers: [{ id: 'legacy', url: 'https://gitlab.legacy.example.com', project: 'legacy/app', cli: 'glab-legacy', trigger: 'agent' }],
+    servers: [{ id: 'legacy', url: 'https://gitlab.legacy.example.com', project: 'legacy/app', description: '老应用', cli: 'glab-legacy',
+      trigger: 'agent', prepare: 'prepare-legacy' }],
     extraRepos: [{ id: 'legacy-web', connection: 'legacy', project: 'legacy/web', description: '老前端' }],
   })
   at({ page: 'settings', query: { group: 'source' } })
@@ -184,12 +185,14 @@ it('edits an additional GitLab server and its repositories, and saves them with 
   const serverCard = () => rows().find(row => row.querySelector('.dt-repo-title')?.textContent === 'GitLab 服务器 1')!
   const repoCard = () => rows().find(row => row.querySelector('.dt-repo-title')?.textContent === '仓库 1')!
   expect([...serverCard().querySelectorAll('.dt-repo-label')].map(label => label.textContent))
-    .toEqual(['服务器 id', '服务器地址', '主项目', '智能体的 glab', '账号身份', '执行器的 glab', '触发词'])
+    .toEqual(['服务器 id', '服务器地址', '主项目', '说明', '智能体的 glab', '账号身份', '执行器的 glab', '触发词', '准备命令', '清理命令'])
   expect(control(serverCard(), '服务器 id')).toHaveProperty('readOnly', true)
   expect(control(serverCard(), '服务器 id').value).toBe('legacy')
   expect(control(serverCard(), '服务器地址').value).toBe('https://gitlab.legacy.example.com')
   expect(control(serverCard(), '主项目').value).toBe('legacy/app')
+  expect(control(serverCard(), '说明').value).toBe('老应用')
   expect(control(serverCard(), '智能体的 glab').value).toBe('glab-legacy')
+  expect(control(serverCard(), '准备命令').value).toBe('prepare-legacy')
   expect(repoCard().textContent).toContain('所属服务器')
   expect(control(repoCard(), '仓库 id').value).toBe('legacy-web')
   expect(control(repoCard(), '所属服务器').value).toBe('legacy')
