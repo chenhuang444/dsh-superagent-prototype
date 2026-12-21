@@ -30,4 +30,5 @@
 - [x] 5.3 `pnpm build`。
 - [x] 5.4 `openspec validate add-multi-gitlab-servers --strict`。
 - [x] 5.5 `git diff --check`。
-- [ ] 5.6 真实两台 GitLab 实例联调（含 personal 模式）——未执行；见 verification.md。
+- [x] 5.6 真实两台 GitLab 实例 setup/认证/轮询游标/worker glab/worker git fetch/prepare 冒烟（2026-12-21）；见 verification.md。
+- [ ] 5.7 真实 Issue/评论 → Trigger → 评估 → worker → MR → 反应的端到端触发验证——未执行；见 verification.md。
