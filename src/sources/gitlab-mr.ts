@@ -1,7 +1,7 @@
 /** Merge request binding, lifecycle observation, and terminal IM notification helpers, as `github-pull.ts` has them for PRs. */
 import { z } from 'zod'
 import { key, liveTicket, ticketRepoId, ticketRepoRole, type OutboundMessage, type ThreadFact, type Ticket } from '../core/index.ts'
-import { gitlabOf, repoOf, type Deployment } from '../deployment.ts'
+import { gitlabForRepo, repoOf, type Deployment } from '../deployment.ts'
 import type { ForgeDeployment } from '../forge/types.ts'
 import { sameName } from '../infra/text.ts'
 import { chinese, marked, signedBody } from './gitlab-identity.ts'
@@ -41,10 +41,10 @@ export const mrOf = (ticket: Pick<Ticket, 'follows'>): number | undefined => (mr
  * make it the person's.
  */
 export const agentMr = (mr: Pick<Mr, 'author' | 'source_project_id'> & Partial<Pick<Mr, 'description' | 'source_branch'>>,
-  deployment: Pick<Deployment, 'gitlab' | 'repository'> & Partial<Pick<Deployment, 'repos' | 'account'>>,
+  deployment: Pick<Deployment, 'gitlab' | 'repository'> & Partial<Pick<Deployment, 'repos' | 'account' | 'gitlabAccounts'>>,
   tickets: readonly Pick<Ticket, 'execution'>[] = [], repoId = 'main'): boolean => {
-  const { login, identity } = gitlabOf(deployment)
   const repo = repoOf(deployment, repoId)
+  const { login, identity } = gitlabForRepo(deployment, repo)
   if (!sameName(mr.author.username, login) || mr.source_project_id !== repo.projectId) return false
   return identity !== 'personal' || marked(mr.description)
     || (!!mr.source_branch && tickets.some(ticket => ticketRepoRole(ticket) === 'change' && ticketRepoId(ticket) === repoId && ticketBranch(ticket, mr.source_branch!)))
@@ -69,7 +69,7 @@ export function claimMr(ctx: SourceContext, ticketId: string, mr: Mr): string | 
   const started = source?.source === SOURCE && source.meta.isMr === true && source.meta.iid === mr.iid && sourceRepoId === repoId
   const opened = agentMr(mr, ctx.deployment, [ticket], repoId) && ticketBranch(ticket, mr.source_branch)
   if (!started && !opened) {
-    const { login } = gitlabOf(ctx.deployment)
+    const { login } = gitlabForRepo(ctx.deployment, repo)
     const where = repoId === 'main' ? 'this project' : `repository ${repoId} (${repo.project})`
     return `MR does not belong to this ticket: use the source MR or an MR by ${login} from a branch of ${where} whose last path segment is DSH_SUPERAGENT_NAME; omit mr_number when no MR exists`
   }
@@ -108,7 +108,7 @@ export async function observeMr(ctx: SourceContext, mr: Mr, repoId = 'main'): Pr
  * option opened or rewrote, gets the marker and the signature again. A failure leaves both to the next read.
  */
 async function guardPersonalMr(ctx: SourceContext, mr: Mr, repoId: string): Promise<void> {
-  const gitlab = gitlabOf(ctx.deployment)
+  const gitlab = gitlabForRepo(ctx.deployment, repoOf(ctx.deployment, repoId))
   if (gitlab.identity !== 'personal') return
   const commands = ctx.commands.withRepo(repoId)
   try {
@@ -141,7 +141,7 @@ function closeMr(ctx: SourceContext, mr: Mr, repoId: string): void {
  * last it followed), in Chinese when the request has Han characters and no kana, otherwise English. GitLab shows the end
  * itself. A companion repository's MR is named `<repo>!<iid>` so a group's notices keep repositories apart.
  */
-export function mrEndNotices(ticket: Ticket, request: string, deployment: Pick<ForgeDeployment, 'gitlab' | 'repository'> & Partial<Pick<ForgeDeployment, 'repos'>>): OutboundMessage[] {
+export function mrEndNotices(ticket: Ticket, request: string, deployment: Pick<ForgeDeployment, 'gitlab' | 'repository'> & Partial<Pick<ForgeDeployment, 'repos' | 'gitlabAccounts'>>): OutboundMessage[] {
   // A context ticket binds no review, so it has no review end to announce.
   if (ticketRepoRole(ticket) === 'context') return []
   const outcome = ticket.ended?.outcome
@@ -154,7 +154,7 @@ export function mrEndNotices(ticket: Ticket, request: string, deployment: Pick<F
   const follow = latest(follows.filter(item => item.own)) ?? latest(follows)
   if ((outcome !== 'merged' && outcome !== 'closed') || !follow || !deployment.gitlab) return []
   const repo = repoOf(deployment, follow.repoId)
-  const url = gitlabPage(deployment.gitlab.url, repo.project, true, follow.iid)
+  const url = gitlabPage(gitlabForRepo(deployment, repo).url, repo.project, true, follow.iid)
   const name = follow.repoId === 'main' ? `MR !${follow.iid}` : `${follow.repoId}!${follow.iid}`
   const text = chinese(request)
     ? outcome === 'merged' ? `[${name}](${url}) 已合并。` : `[${name}](${url}) 已关闭，未合并。`

@@ -91,6 +91,7 @@ it('renders the Deployment page with the derived accounts in the Plugin Manager,
   // The active connection marks the primary forge, shows the account, and omits an identity GitHub does not have.
   expect(derivedRows()).toEqual([
     [zh.deploymentForge, zh.deploymentPrimaryConnection.replace('{forge}', 'GitHub')],
+    [zh.deploymentServer, 'https://github.com'],
     [zh.deploymentRepository, 'acme/widgets'],
     [zh.deploymentAccount, '@agent-bot'],
     [zh.deploymentFeishu, 'Widgets Bot'],
@@ -119,10 +120,12 @@ it('shows every active connection with its forge, account, repository and identi
   await render('page')
   expect(derivedRows()).toEqual([
     [zh.deploymentForge, zh.deploymentPrimaryConnection.replace('{forge}', zh['source.gitlab'])],
+    [zh.deploymentServer, 'https://gitlab.example.com'],
     [zh.deploymentRepository, 'acme/widgets'],
     [zh.deploymentAccount, '@agent-bot'],
     [zh.deploymentIdentity, zh['identity.personal']],
     [zh.deploymentForge, zh['source.gerrit']],
+    [zh.deploymentServer, 'https://gerrit.example.com'],
     [zh.deploymentRepository, 'infra/widgets'],
     [zh.deploymentAccount, '@service-bot'],
     [zh.deploymentIdentity, zh['identity.dedicated']],
@@ -135,6 +138,7 @@ it('shows every active connection with its forge, account, repository and identi
   await render('page')
   expect(derivedRows()).toEqual([
     [zh.deploymentForge, zh.deploymentPrimaryConnection.replace('{forge}', zh['source.gerrit'])],
+    [zh.deploymentServer, 'https://gerrit.example.com'],
     [zh.deploymentRepository, 'infra/widgets'],
     [zh.deploymentAccount, '@service-bot'],
     [zh.deploymentIdentity, zh['identity.dedicated']],

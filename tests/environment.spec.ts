@@ -15,7 +15,7 @@ import { SettingsSchema } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { gitlabKind } from '../src/sources/gitlab.ts'
 import { githubKind } from '../src/sources/github.ts'
-import { testDeployment, testGitlab, testGitlabDeployment, testMixedDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testLegacyGitlab, testMixedDeployment, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { gitlabEnvironment } from '../src/forge/gitlab-environment.ts'
 import '../src/forge/gitlab.ts'
 import '../src/forge/gerrit.ts'
@@ -201,6 +201,40 @@ describe('GitLab worker environment', () => {
     writeFileSync(join(dir, 'empty'), '')
     await expect(gitlabEnvironment.verify(gitlab('/opt/agent tools/glab'), subprocess(join(dir, 'empty')), signal))
       .rejects.toMatchObject({ code: 'gitlabGitTooOld', place: 'deployment', values: { url: 'https://gitlab.example.com:8443' } })
+  })
+  it('runs each server\'s glab for its own repositories and commands, with credentials and URL rewrites for both hosts', async () => {
+    program(join(dir, 'real', 'glab'), 'echo "{\\"host\\":\\"$GITLAB_HOST\\",\\"config\\":\\"$GLAB_CONFIG_DIR\\",\\"args\\":\\"$*\\"}"')
+    const primaryCli = program(join(dir, 'glab-primary'), `GLAB_CONFIG_DIR=${dir}/primary-config exec glab "$@"`)
+    const legacyCli = program(join(dir, 'glab-legacy'), `GLAB_CONFIG_DIR=${dir}/legacy-config exec glab "$@"`)
+    const multi = testMultiGitlabDeployment({ stateDir: dir, feishu: undefined,
+      gitlab: testGitlab({ cli: primaryCli, url: 'https://gitlab.example.com', host: 'gitlab.example.com' }),
+      legacy: testLegacyGitlab({ cli: legacyCli, url: 'https://gitlab.legacy.example.com', host: 'gitlab.legacy.example.com' }) })
+    await writeEnvironment(multi, [], gitlabEnvironment)
+    const path = [workerBin(dir), join(dir, 'real'), '/usr/bin', '/bin'].join(':')
+    const run = async (cwd: string, args: string[]) => JSON.parse((await exec('glab', args, { cwd, env: { PATH: path }, timeout: 60_000 })).stdout)
+    // A checkout of the legacy server's repository selects the legacy glab; one of the primary server selects the primary glab.
+    for (const folder of ['primary-repo', 'legacy-repo']) {
+      mkdirSync(join(dir, folder))
+      const remote = folder === 'primary-repo' ? 'https://gitlab.example.com/acme/widgets.git' : 'git@gitlab.legacy.example.com:legacy/app.git'
+      await exec('git', ['init', '-q'], { cwd: join(dir, folder) })
+      await exec('git', ['remote', 'add', 'origin', remote], { cwd: join(dir, folder) })
+    }
+    expect(await run(join(dir, 'legacy-repo'), ['api', 'user'])).toEqual({ host: 'gitlab.legacy.example.com', config: `${dir}/legacy-config`, args: 'api user' })
+    expect(await run(join(dir, 'primary-repo'), ['api', 'user'])).toEqual({ host: 'gitlab.example.com', config: `${dir}/primary-config`, args: 'api user' })
+    // Outside a clone, a host or repository URL in the arguments selects the server; otherwise the primary is the default.
+    expect(await run(dir, ['api', '--hostname', 'gitlab.legacy.example.com', 'user'])).toEqual({ host: 'gitlab.legacy.example.com', config: `${dir}/legacy-config`, args: 'api --hostname gitlab.legacy.example.com user' })
+    expect(await run(dir, ['mr', 'merge', '9', '--repo', 'https://gitlab.legacy.example.com/legacy/app'])).toMatchObject({ host: 'gitlab.legacy.example.com', config: `${dir}/legacy-config` })
+    expect(await run(dir, ['api', 'user'])).toEqual({ host: 'gitlab.example.com', config: `${dir}/primary-config`, args: 'api user' })
+    // `gh` still fails once, naming no single account because the deployment has two servers; the credential file serves both hosts with their own glab.
+    await expect(exec(join(workerBin(dir), 'gh'), [])).rejects.toMatchObject({ stderr: 'gh is unavailable: this installation\'s code host is GitLab; use glab, which acts as the account of this ticket\'s GitLab server; post notes, open and update merge requests and resolve discussions through the gitlab_* tools.\n' })
+    const gitEnvDir = workerEnv({ PATH: process.env.PATH, HOME: dir, ...agentVariables(dir) })
+    const git = async (...args: string[]) => (await exec('git', args, { cwd: dir, env: gitEnvDir })).stdout.trim()
+    expect(await git('config', '--get-all', 'credential.https://gitlab.example.com.helper')).toBe(credentialHelper(primaryCli))
+    expect(await git('config', '--get-all', 'credential.https://gitlab.legacy.example.com.helper')).toBe(credentialHelper(legacyCli))
+    expect(readFileSync(workerGitConfig(dir), 'utf8')).toContain('insteadOf = git@gitlab.legacy.example.com:')
+    expect(readFileSync(workerGitConfig(dir), 'utf8')).toContain('insteadOf = ssh://git@gitlab.legacy.example.com/')
+    const signal = new AbortController().signal
+    await expect(gitlabEnvironment.verify(multi, subprocess(workerGitConfig(dir)), signal)).resolves.toBeUndefined()
   })
 })
 

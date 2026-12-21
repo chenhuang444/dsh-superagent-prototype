@@ -191,10 +191,11 @@ type Row = Record<string, string>
 type Column = Extract<FieldSpec, { type: 'rows' }>['columns'][number]
 const ROWS_SHOWN = 6
 const byName = ([, a]: [string, string], [, b]: [string, string]) => a.localeCompare(b)
-function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
+function RowsField({ field, value, saved, onChange, labels, refreshLabels, fact }: {
   field: Extract<FieldSpec, { type: 'rows' }>; value: unknown; saved: unknown; onChange: (next: unknown) => void; labels: Record<string,
     string>
   refreshLabels: (() => Promise<string[]>) | undefined
+  fact?: Localized | string | undefined
 }) {
   const { t, notify } = usePanel()
   const [open, setOpen] = useState(false)
@@ -308,6 +309,7 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
       </span>
     </div>
     {cards && hint && <small className="dt-repo-hint">{hint}</small>}
+    {fact && <small className="dt-repo-hint">{localized(t, fact)}</small>}
     {rows.length > ROWS_SHOWN && <button type="button" className="dt-textlink dt-rows-summary" aria-expanded={open}
       onClick={() => setOpen(!open)}>
       {open ? t('collapse') : rows.map(rowName).join(t('listSeparator'))}
@@ -357,6 +359,6 @@ export function SourceField({ field, value, saved, fact, onChange, labels, refre
       </small>}
     </div>
     case 'rows': return <RowsField field={field} value={value} saved={saved} onChange={onChange} labels={labels}
-      refreshLabels={refreshLabels} />
+      refreshLabels={refreshLabels} fact={fact} />
   }
 }

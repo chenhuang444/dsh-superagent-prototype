@@ -165,6 +165,47 @@ it('edits the GitLab Source\'s companion repositories as labeled cards and saves
   expect(server.settings.sources.gitlab!.config).toMatchObject({ repos: [{ id: 'web' }, { id: 'proto', project: 'acme/proto' }] })
 })
 
+it('edits an additional GitLab server and its repositories, and saves them with the Source', async () => {
+  useGitlabSource({
+    servers: [{ id: 'legacy', url: 'https://gitlab.legacy.example.com', project: 'legacy/app', cli: 'glab-legacy', trigger: 'agent' }],
+    extraRepos: [{ id: 'legacy-web', connection: 'legacy', project: 'legacy/web', description: '老前端' }],
+  })
+  at({ page: 'settings', query: { group: 'source' } })
+  await mount()
+  const card = () => document.getElementById('dt-source-gitlab')!
+  expect(card().textContent).toContain('其他 GitLab 服务器')
+  expect(card().textContent).toContain('其他服务器的仓库')
+  const rows = () => [...card().querySelectorAll('.dt-repo-card')]
+  const control = (row: Element, label: string) => {
+    const target = [...row.querySelectorAll('label')].find(item => item.textContent === label) as HTMLLabelElement | undefined
+    if (!target?.htmlFor) throw new Error(`No field ${label}`)
+    return document.getElementById(target.htmlFor) as HTMLInputElement | HTMLTextAreaElement
+  }
+  const serverCard = () => rows().find(row => row.querySelector('.dt-repo-title')?.textContent === 'GitLab 服务器 1')!
+  const repoCard = () => rows().find(row => row.querySelector('.dt-repo-title')?.textContent === '仓库 1')!
+  expect([...serverCard().querySelectorAll('.dt-repo-label')].map(label => label.textContent))
+    .toEqual(['服务器 id', '服务器地址', '主项目', '智能体的 glab', '账号身份', '执行器的 glab', '触发词'])
+  expect(control(serverCard(), '服务器 id')).toHaveProperty('readOnly', true)
+  expect(control(serverCard(), '服务器 id').value).toBe('legacy')
+  expect(control(serverCard(), '服务器地址').value).toBe('https://gitlab.legacy.example.com')
+  expect(control(serverCard(), '主项目').value).toBe('legacy/app')
+  expect(control(serverCard(), '智能体的 glab').value).toBe('glab-legacy')
+  expect(repoCard().textContent).toContain('所属服务器')
+  expect(control(repoCard(), '仓库 id').value).toBe('legacy-web')
+  expect(control(repoCard(), '所属服务器').value).toBe('legacy')
+  expect(control(repoCard(), '项目').value).toBe('legacy/web')
+  expect(control(repoCard(), '说明').value).toBe('老前端')
+  // Change the server's trigger; the server and its repositories are saved with their Source block.
+  await type(control(serverCard(), '触发词') as HTMLInputElement, 'legacybot')
+  await act(async () => { card().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }); await settle()
+  const saved = server.requests.find(request => request.path === 'settings/source:gitlab')
+  expect(saved?.method).toBe('PUT')
+  expect((saved?.body as { value: { config: { servers: { trigger: string }[]; extraRepos: { id: string; connection: string }[] } } }).value.config.servers[0])
+    .toMatchObject({ id: 'legacy', trigger: 'legacybot' })
+  expect((saved?.body as { value: { config: { extraRepos: { id: string; connection: string }[] } } }).value.config.extraRepos)
+    .toEqual([expect.objectContaining({ id: 'legacy-web', connection: 'legacy' })])
+})
+
 it('renders the Gerrit Source\'s fields and identity choices from its kind', async () => {
   useGerritSource()
   at({ page: 'settings', query: { group: 'source' } })

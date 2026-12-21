@@ -6,9 +6,9 @@ import { apply as applyGithub } from '../src/sources/github.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { testDeployment, testGitlab, testGitlabDeployment, testMixedDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testLegacyGitlab, testMixedDeployment, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { markerOf } from '../src/sources/gitlab-identity.ts'
-import { agentMr, agentWebMr, diffNote, discussion, execution, gitlabHost, glab, issue, mr, note, refused, ticket, WEB_REPO, webIssue, webMr, type GitlabHost } from './fixtures/gitlab.ts'
+import { agentMr, agentWebMr, diffNote, discussion, execution, gitlabHost, glab, glabServers, issue, mr, note, refused, ticket, WEB_REPO, webIssue, webMr, type GitlabHost } from './fixtures/gitlab.ts'
 
 // The payloads are of 2026-09-09; the rounds run the next day, within the polling horizon.
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-09-10T00:00:00Z') }) })
@@ -542,5 +542,78 @@ describe('a mixed deployment with an added Gerrit connection', () => {
     expect(api.calls.map(call => call.project)).toEqual([42, 42, 43, 43])
     expect(h.board.all.gitlab).toMatchObject({ state: 'ready', detail: expect.stringContaining('in 2 repositories') })
     h.store.close()
+  })
+})
+
+
+describe('two GitLab servers', () => {
+  const multi = testMultiGitlabDeployment({ gitlab: testGitlab({ cli: '/path/agent-glab' }), legacy: testLegacyGitlab({ cli: '/path/legacy-glab' }) })
+  const OLD_WEB = 'https://gitlab.legacy.example.com/legacy/app'
+  const multiHost = (config: Record<string, unknown> = {}) => gitlabHost(config, { deployment: multi })
+  const startedAll = (h: GitlabHost) => {
+    for (const repoId of ['main', 'web', 'legacy', 'legacy-web']) for (const stream of ['issues', 'merge_requests'] as const) {
+      if (repoId === 'main') h.store.set(KV.gitlab.stream(stream), { since: SINCE })
+      else h.store.set(KV.gitlab.repoStream(repoId, stream), { since: SINCE })
+    }
+  }
+  const legacyIssue = (iid: number, fields: Record<string, unknown> = {}) =>
+    issue(iid, { project_id: 101, web_url: `${OLD_WEB}/-/issues/${iid}`, ...fields })
+
+  it('polls both servers, each through its own glab and host, and keeps the servers\' Triggers, Threads and cursors apart', async () => {
+    const h = multiHost()
+    startedAll(h)
+    const api = glabServers(h.commands, {
+      // Both mentions exist, but only `legacy-bot` is the account of this server; `@agent-bot` belongs to the primary server.
+      'gitlab.legacy.example.com 101 issues': [
+        legacyIssue(5, { description: '@agent-bot not for the legacy server' }),
+        legacyIssue(6, { title: 'Legacy bug', description: '@legacy-bot please fix the legacy login' }),
+      ],
+      'gitlab.legacy.example.com 101 issues/6/discussions': [],
+    })
+    await pollRound(h.ctx)
+    expect(taken(h).map(trigger => trigger.id)).toEqual([key('gitlab-issue', 'legacy:6')])
+    expect(taken(h)[0]).toMatchObject({ source: 'gitlab', threads: [{ source: 'gitlab', id: 'legacy:issue:6' }],
+      meta: { iid: 6, isMr: false, kind: 'issue', repoId: 'legacy' },
+      channel: { source: 'gitlab', thread: 'gitlab:legacy:issue:6', address: { kind: 'issue', iid: '6', description: 'true', repo: 'legacy', project: 'legacy/app' } },
+      url: `${OLD_WEB}/-/issues/6` })
+    // Calls to the legacy server use its glab and project ids; calls to the primary server keep the primary's.
+    const legacyCalls = api.calls.filter(call => call.host === 'gitlab.legacy.example.com')
+    const primaryCalls = api.calls.filter(call => call.host === 'gitlab.example.com')
+    expect(legacyCalls.length).toBeGreaterThan(0)
+    expect(legacyCalls.every(call => call.program === '/path/legacy-glab' && [101, 102].includes(call.project))).toBe(true)
+    expect(primaryCalls.length).toBeGreaterThan(0)
+    expect(primaryCalls.every(call => call.program === '/path/agent-glab' && [42, 43].includes(call.project))).toBe(true)
+    // The legacy server's list cursor and Thread live under its repository id; its primary repository is `legacy`.
+    expect(Date.parse(h.store.get(KV.gitlab.repoStream('legacy', 'issues'))!.since)).toBeGreaterThan(Date.parse(SINCE))
+    expect(h.store.get(KV.gitlab.cursor('legacy:issue:6'))).toBeDefined()
+    expect(h.store.threads.get('gitlab:legacy:issue:6')!.meta).toMatchObject({ title: 'Legacy bug', label: 'legacy#6 Legacy bug', repoId: 'legacy' })
+    h.store.close()
+  })
+
+  it('finds a page link on an additional server only in its own repository, and a link naming the wrong server in none', () => {
+    const find = (query: string) => gitlabKind.find!(query, multi.repos)
+    expect(find(`${OLD_WEB}/-/issues/6`)).toEqual({ threads: ['gitlab:legacy:issue:6'], terms: [] })
+    expect(find(`${OLD_WEB}/-/merge_requests/7`)).toEqual({ threads: ['gitlab:legacy:mr:7'], terms: [] })
+    expect(find(`${WEB_REPO}/-/merge_requests/7`)).toEqual({ threads: ['gitlab:web:mr:7'], terms: [] })
+    // A project on the primary server is not found when the link names the legacy server, and the reverse.
+    expect(find('https://gitlab.legacy.example.com/acme/widgets/-/merge_requests/7')).toEqual({ threads: [], terms: [] })
+    expect(find('https://gitlab.example.com/legacy/app/-/issues/6')).toEqual({ threads: [], terms: [] })
+  })
+
+  it('gives a ticket on an additional server that server\'s execution environment', () => {
+    const values = gitlabKind.environment!.values({ deployment: multi, config: gitlabKind.schema.parse({}), repo: multi.repos.find(repo => repo.id === 'legacy')!,
+      ticket: { repoId: 'legacy', role: 'change' } })
+    expect(values).toMatchObject({ DSH_SUPERAGENT_GITLAB_URL: 'https://gitlab.legacy.example.com', DSH_SUPERAGENT_GITLAB_PROJECT: 'legacy/app',
+      DSH_SUPERAGENT_GITLAB_PROJECT_ID: '101', DSH_SUPERAGENT_GITLAB_ACCOUNT: 'legacy-bot', DSH_SUPERAGENT_GITLAB_IDENTITY: 'dedicated',
+      DSH_SUPERAGENT_GITLAB_COMMIT_EMAIL: 'legacy-bot@example.com' })
+    // The deployment-wide environment names the primary server.
+    expect(gitlabKind.environment!.values({ deployment: multi, config: gitlabKind.schema.parse({}) })).toMatchObject({ DSH_SUPERAGENT_GITLAB_URL: 'https://gitlab.example.com',
+      DSH_SUPERAGENT_GITLAB_ACCOUNT: 'agent-bot', DSH_SUPERAGENT_GITLAB_PROJECT: 'acme/widgets' })
+  })
+
+  it('summarises the additional servers and their warnings in the Source facts', () => {
+    const facts = gitlabKind.facts!(multi, { allowed: [{ id: 'legacy-bot' }] })
+    expect(facts.servers).toMatchObject({ en: expect.stringContaining('gitlab.legacy.example.com: dedicated @legacy-bot') })
+    expect(facts.servers).toMatchObject({ en: expect.stringContaining('set Identity to personal') })
   })
 })

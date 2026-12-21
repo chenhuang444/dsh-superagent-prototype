@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { key, ticketRepoRole, type Thread } from '../core/index.ts'
-import { GitlabAccountsSchema, gitlabOf, primaryRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
+import { GitlabAccountsSchema, gitlabAccountsOf, gitlabForRepo, primaryRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
 import { CliError, validItems, type Tally } from '../infra/commands.ts'
 import { LIMITS } from '../limits.ts'
 import { KV } from '../kv.ts'
@@ -36,30 +36,32 @@ const BOT_PATTERN = '[A-Za-z0-9_.\\-*]*[A-Za-z0-9][A-Za-z0-9_.\\-*]*'
 /** GitLab's Maintainer role. */
 const MAINTAINER = 40
 /**
- * A GitLab Issue or MR page link found in `text`: the project path it names, its kind and iid; undefined for anything else.
- * A full URL (`https://host/group/project/-/…`) or a bare `group/project/-/…` path matches, also within surrounding text, so
- * a pasted link with punctuation still resolves; `!12`, `#12` and `<repo>!12` are not page links.
+ * A GitLab Issue or MR page link found in `text`: the project path it names, its optional server host, its kind and iid;
+ * undefined for anything else. A full URL (`https://host/group/project/-/…`) or a bare `group/project/-/…` path matches, also
+ * within surrounding text, so a pasted link with punctuation still resolves; `!12`, `#12` and `<repo>!12` are not page links.
  */
-function pageOf(text: string): { project: string; isMr: boolean; iid: number } | undefined {
-  const url = /(?:https?:\/\/)?[A-Za-z0-9.-]+(?::\d+)?\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)\/-\/(issues|merge_requests)\/([1-9]\d*)/.exec(text)
-  if (url) return { project: url[1]!, isMr: url[2] === 'merge_requests', iid: Number(url[3]) }
+function pageOf(text: string): { host?: string; project: string; isMr: boolean; iid: number } | undefined {
+  const url = /https?:\/\/([A-Za-z0-9.-]+(?::\d+)?)\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)\/-\/(issues|merge_requests)\/([1-9]\d*)/.exec(text)
+  if (url) return { host: url[1]!, project: url[2]!, isMr: url[3] === 'merge_requests', iid: Number(url[4]) }
   const path = /(?:^|[\s(])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)\/-\/(issues|merge_requests)\/([1-9]\d*)/.exec(text)
   return path ? { project: path[1]!, isMr: path[2] === 'merge_requests', iid: Number(path[3]) } : undefined
 }
+/** The host of a GitLab web address, as page links name it; empty for a malformed address. */
+const serverHost = (web: string): string => { try { return new URL(web).host.toLowerCase() } catch { return '' } }
 export const gitlabKind: SourceKind<GitlabConfig> = {
   kind: SOURCE,
   title: { zh: 'GitLab', en: 'GitLab' },
-  description: { zh: '智能体的 GitLab 账号；接收项目里 @ 它的 Issue 和 MR、评论（默认含未 @ 它的评论；是否成为候选由准入表决定）、已订阅 Issue 与 MR 的讨论、MR 审批、流水线变化和 MR 合并关闭。', en: 'The agent\'s GitLab account; receives Issues and merge requests in the project that mention it, comments in the project (including ones that do not mention it by default; the admission table decides candidates), discussion on subscribed Issues and MRs, MR approvals, pipeline changes, and MR merge or close.' },
+  description: { zh: '智能体的 GitLab 账号，可同时连接多台 GitLab 服务器；接收各服务器项目里 @ 它的 Issue 和 MR、评论（默认含未 @ 它的评论；是否成为候选由准入表决定）、已订阅 Issue 与 MR 的讨论、MR 审批、流水线变化和 MR 合并关闭。', en: 'The agent\'s GitLab accounts, on one or several GitLab servers at once; receives Issues and merge requests that mention it in each server\'s projects, comments there (including ones that do not mention it by default; the admission table decides candidates), discussion on subscribed Issues and MRs, MR approvals, pipeline changes, and MR merge or close.' },
   schema: GitlabConfigSchema,
   fields: [
-    { key: 'url', type: 'text', pattern: 'https://[A-Za-z0-9.\\-]+(:\\d+)?', label: { zh: 'GitLab 地址', en: 'GitLab address' },
-      hint: { zh: '你们自己的 GitLab 的地址，写作 https://主机[:端口]，不带路径和结尾的斜杠，例如 https://gitlab.example.com。保存时检查智能体账号能否推送到项目，然后重启 dsh-superagent。', en: 'The address of your own GitLab, written https://host[:port] without a path or trailing slash, for example https://gitlab.example.com. Saving checks that the agent account can push to the project, then restarts dsh-superagent.' } },
-    { key: 'project', type: 'text', pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+', label: { zh: '监听的项目', en: 'Project' },
-      hint: { zh: '写作 group/name，可以带子组（group/subgroup/name）。这个来源接收这个项目的 Issue、MR 和讨论；智能体账号至少要有 Developer 权限。', en: 'Written group/name, with subgroups if any (group/subgroup/name). This Source receives the project\'s Issues, merge requests and discussion; the agent account needs at least the Developer role.' } },
+    { key: 'url', type: 'text', pattern: 'https://[A-Za-z0-9.\\-]+(:\\d+)?', label: { zh: '主服务器地址', en: 'Primary server address' },
+      hint: { zh: '主服务器的 GitLab 地址，写作 https://主机[:端口]，不带路径和结尾的斜杠，例如 https://gitlab.example.com。保存时检查智能体账号能否推送到项目，然后重启 dsh-superagent。', en: 'The primary GitLab server\'s address, written https://host[:port] without a path or trailing slash, for example https://gitlab.example.com. Saving checks that the agent account can push to the project, then restarts dsh-superagent.' } },
+    { key: 'project', type: 'text', pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+', label: { zh: '主项目', en: 'Primary project' },
+      hint: { zh: '主服务器上的项目，写作 group/name，可以带子组（group/subgroup/name）。这个来源接收这个项目的 Issue、MR 和讨论；智能体账号至少要有 Developer 权限。', en: 'The primary server\'s project, written group/name, with subgroups if any (group/subgroup/name). This Source receives the project\'s Issues, merge requests and discussion; the agent account needs at least the Developer role.' } },
     { key: 'repos', type: 'rows', layout: 'cards', addLabel: { zh: '添加仓库', en: 'Add repository' },
       rowLabel: { zh: '仓库 {index}', en: 'Repository {index}' },
-      label: { zh: '其他仓库（companion）', en: 'Companion repositories' },
-      hint: { zh: '可选。主项目之外、同一 GitLab 实例上还要一起开发的仓库；最多 10 个。每个仓库会得到自己的工单、执行目录、worker 和 MR。保存时逐个检查智能体账号至少有 Developer 权限，然后重启 dsh-superagent。', en: 'Optional. Other projects on the same GitLab instance that this deployment works on too; at most 10. Each repository gets its own Ticket, directory, worker and merge request. Saving checks that the agent account has at least the Developer role on each, then restarts dsh-superagent.' },
+      label: { zh: '主服务器的其他仓库（companion）', en: 'Other repositories on the primary server' },
+      hint: { zh: '可选。主服务器上、主项目之外还要一起开发的仓库；最多 10 个。每个仓库会得到自己的工单、执行目录、worker 和 MR。保存时逐个检查智能体账号至少有 Developer 权限，然后重启 dsh-superagent。其他 GitLab 服务器上的仓库写在下面的“其他服务器的仓库”里。', en: 'Optional. Other projects on the primary server that this deployment works on too; at most 10. Each repository gets its own Ticket, directory, worker and merge request. Saving checks that the agent account has at least the Developer role on each, then restarts dsh-superagent. Repositories on other GitLab servers go under Other servers\' repositories below.' },
       columns: [
         { key: 'id', type: 'text', label: { zh: '仓库 id', en: 'Repository id' }, pattern: '[a-z][a-z0-9-]{0,31}',
           hint: { zh: '小写字母、数字和 -，以字母开头，最多 32 个字符；保留值 main、ci、issues、merge_requests、commits 不可用；保存后不可修改。', en: 'Lowercase letters, digits and -, starting with a letter, up to 32 characters; main, ci, issues, merge_requests and commits are reserved; read-only once saved.' } },
@@ -72,16 +74,56 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
         { key: 'cleanup', type: 'text', label: { zh: '清理命令', en: 'Cleanup command' }, optional: true, multiline: true, maxLength: LIMITS.prepareCommand,
           hint: { zh: '可选。该仓库工单目录的清理命令，留空则使用 Execution 里的全局 cleanup。', en: 'Optional. The cleanup command for this repository\'s Ticket directories; leave empty to use the global cleanup in Execution.' } },
       ] },
-    { key: 'cli', type: 'text', label: { zh: '智能体的 glab', en: 'Agent glab' },
-      hint: { zh: '命令名或绝对路径，通常是用 GLAB_CONFIG_DIR 登录智能体账号的 glab 包装脚本。智能体以它登录的账号行事，执行器以 glab 调用它。保存时检查它登录的账号能否推送到项目，然后重启 dsh-superagent。', en: 'A command name or absolute path, usually a glab wrapper signed in to the agent account through GLAB_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as glab. Saving checks that this account can push to the project, then restarts dsh-superagent.' } },
-    { key: 'identity', type: 'select', wide: true, label: { zh: '账号身份', en: 'Identity' },
+    { key: 'servers', type: 'rows', layout: 'cards', addLabel: { zh: '添加服务器', en: 'Add server' },
+      rowLabel: { zh: 'GitLab 服务器 {index}', en: 'GitLab server {index}' },
+      label: { zh: '其他 GitLab 服务器', en: 'Other GitLab servers' },
+      hint: { zh: '可选。除了上面的主服务器，还要同时接入的其他 GitLab 服务器；最多 10 台，每台有自己的地址、主项目、glab 和账号身份。服务器 id 同时是它主项目的仓库 id，其他仓库在下一项里登记；保存后服务器 id 不可修改。保存时逐台检查账号和项目权限，然后重启 dsh-superagent。', en: 'Optional. Other GitLab servers to work with beside the primary server above; at most 10, each with its own address, primary project, glab and identity. A server id is also the repository id of its primary project; register its other repositories in the next field, and note that a saved server id is read-only. Saving checks every server\'s account and project access, then restarts dsh-superagent.' },
+      columns: [
+        { key: 'id', type: 'text', label: { zh: '服务器 id', en: 'Server id' }, pattern: '[a-z][a-z0-9-]{0,31}',
+          hint: { zh: '小写字母、数字和 -，以字母开头，最多 32 个字符；保留值 main、ci、issues、merge_requests、commits、gitlab 不可用；也是该服务器主项目的仓库 id。', en: 'Lowercase letters, digits and -, starting with a letter, up to 32 characters; main, ci, issues, merge_requests, commits and gitlab are reserved; also the repository id of this server\'s primary project.' } },
+        { key: 'url', type: 'text', label: { zh: '服务器地址', en: 'Server address' }, pattern: 'https://[A-Za-z0-9.\\-]+(:\\d+)?',
+          hint: { zh: '写作 https://主机[:端口]，不带路径和结尾的斜杠；不能与主服务器或其他服务器相同。', en: 'Written https://host[:port] without a path or trailing slash; it must differ from the primary and every other server.' } },
+        { key: 'project', type: 'text', label: { zh: '主项目', en: 'Primary project' }, pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+',
+          hint: { zh: '这台服务器上的主项目，写作 group/name，可带子组；它在这台服务器上不能与其他仓库重复。', en: 'The primary project on this server, written group/name with subgroups allowed; it may not repeat another repository of this server.' } },
+        { key: 'cli', type: 'text', label: { zh: '智能体的 glab', en: 'Agent glab' },
+          hint: { zh: '命令名或绝对路径，通常是登录这台服务器智能体账号的 glab 包装脚本；与主服务器的 glab 分开。personal 身份还需要下一项执行器的 glab。', en: 'A command name or absolute path, usually a glab wrapper signed in to this server\'s agent account; it is separate from the primary server\'s glab. Personal identity also needs the worker glab below.' } },
+        { key: 'identity', type: 'select', label: { zh: '账号身份', en: 'Identity' },
+          options: [{ value: 'dedicated', label: { zh: '智能体自己的账号（dedicated）', en: 'Agent\'s own account (dedicated)' } },
+            { value: 'personal', label: { zh: '我本人的账号（personal）', en: 'My own account (personal)' } }],
+          hint: { zh: '与主服务器的身份含义相同，按这台服务器上的账号选择。', en: 'The same identities as the primary server, chosen for this server\'s account.' } },
+        { key: 'workerCli', type: 'text', label: { zh: '执行器的 glab', en: 'Worker glab' }, optional: true,
+          hint: { zh: '只在身份为 personal 时需要：登录这台服务器同一账号、令牌只有 read_api 和 write_repository 的 glab 包装脚本。', en: 'Needed only with personal identity: a glab wrapper signed in to the same account on this server with a read_api and write_repository token.' } },
+        { key: 'trigger', type: 'text', label: { zh: '触发词', en: 'Trigger' }, pattern: '[A-Za-z][A-Za-z0-9_\\-]{0,31}',
+          hint: { zh: '身份为 personal 时，这台服务器上的人在行首写这个词加冒号来找智能体；与主服务器的触发词分开设置。', en: 'With personal identity, the word and colon people on this server write at a line start to address the agent; it is separate from the primary server\'s trigger.' } },
+      ] },
+    { key: 'extraRepos', type: 'rows', layout: 'cards', addLabel: { zh: '添加仓库', en: 'Add repository' },
+      rowLabel: { zh: '仓库 {index}', en: 'Repository {index}' },
+      label: { zh: '其他服务器的仓库', en: 'Repositories on other servers' },
+      hint: { zh: '可选。属于上面某台其他 GitLab 服务器的仓库；每台服务器的主项目已在服务器条目里，这里只登记它的其他仓库。每个仓库会得到自己的工单、执行目录、worker 和 MR。', en: 'Optional. Repositories of the other GitLab servers above. Each server\'s primary project is already in its server entry; register only its other repositories here. Each repository gets its own Ticket, directory, worker and merge request.' },
+      columns: [
+        { key: 'id', type: 'text', label: { zh: '仓库 id', en: 'Repository id' }, pattern: '[a-z][a-z0-9-]{0,31}',
+          hint: { zh: '小写字母、数字和 -，以字母开头，最多 32 个字符；保留值 main、ci、issues、merge_requests、commits 不可用；在整个部署内唯一，保存后不可修改。', en: 'Lowercase letters, digits and -, starting with a letter, up to 32 characters; main, ci, issues, merge_requests and commits are reserved; unique across the deployment, read-only once saved.' } },
+        { key: 'connection', type: 'text', label: { zh: '所属服务器', en: 'Server' }, pattern: '[a-z][a-z0-9-]{0,31}',
+          hint: { zh: '上面“其他 GitLab 服务器”里的服务器 id。', en: 'The id of a server in Other GitLab servers above.' } },
+        { key: 'project', type: 'text', label: { zh: '项目', en: 'Project' }, pattern: '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)+',
+          hint: { zh: '这台服务器上的 GitLab 项目路径 group/name，可带子组；不能与这台服务器的主项目或其他仓库重复。', en: 'The GitLab project path group/name on this server, subgroups included; it may not repeat this server\'s primary project or another repository of the same server.' } },
+        { key: 'description', type: 'text', label: { zh: '说明', en: 'Description' }, optional: true, multiline: true, maxLength: LIMITS.repoDescription,
+          hint: { zh: '可选。帮助评估判断请求涉及哪些仓库，写清用途和关键词。', en: 'Optional. Helps assessments choose the repositories a request involves; put the purpose and keywords here.' } },
+        { key: 'prepare', type: 'text', label: { zh: '准备命令', en: 'Prepare command' }, optional: true, multiline: true, maxLength: LIMITS.prepareCommand,
+          hint: { zh: '可选。该仓库工单目录的准备命令，留空则使用 Execution 里的全局 prepare；可用 $DSH_SUPERAGENT_REPO_ID、$DSH_SUPERAGENT_GITLAB_URL 等变量按仓库分支。', en: 'Optional. The prepare command for this repository\'s Ticket directories; leave empty to use the global prepare in Execution. Repository variables such as $DSH_SUPERAGENT_REPO_ID and $DSH_SUPERAGENT_GITLAB_URL are available.' } },
+        { key: 'cleanup', type: 'text', label: { zh: '清理命令', en: 'Cleanup command' }, optional: true, multiline: true, maxLength: LIMITS.prepareCommand,
+          hint: { zh: '可选。该仓库工单目录的清理命令，留空则使用 Execution 里的全局 cleanup。', en: 'Optional. The cleanup command for this repository\'s Ticket directories; leave empty to use the global cleanup in Execution.' } },
+      ] },
+    { key: 'cli', type: 'text', label: { zh: '主服务器的智能体 glab', en: 'Primary server\'s agent glab' },
+      hint: { zh: '主服务器的命令名或绝对路径，通常是用 GLAB_CONFIG_DIR 登录智能体账号的 glab 包装脚本。智能体以它登录的账号行事，执行器以 glab 调用它。保存时检查它登录的账号能否推送到项目，然后重启 dsh-superagent。', en: 'The primary server\'s command name or absolute path, usually a glab wrapper signed in to its agent account through GLAB_CONFIG_DIR. The agent acts as the account it is signed in to, and the Executor calls it as glab. Saving checks that this account can push to the project, then restarts dsh-superagent.' } },
+    { key: 'identity', type: 'select', wide: true, label: { zh: '主服务器的账号身份', en: 'Primary server\'s identity' },
       options: [{ value: 'dedicated', label: { zh: '智能体自己的账号（dedicated）', en: 'Agent\'s own account (dedicated)' } },
         { value: 'personal', label: { zh: '我本人的账号（personal）', en: 'My own account (personal)' } }],
       hint: { zh: 'dedicated：专门建的用户，或项目、组访问令牌自带的机器人用户，@ 它就是找智能体；不要用你本人的令牌，否则你自己的请求会被当成智能体写的而丢掉。personal：智能体用你的个人访问令牌行事，它写的内容带隐藏标记和署名；在行首写触发词加冒号是找评论者自己的 agent，写 @对方 再加触发词才是找对方的 agent；直接 @ 你是找你本人。还要设置执行器的 glab，见 docs/006-deployment.md。保存后重启 dsh-superagent。', en: 'dedicated: a user made for it, or the bot user of a project or group access token, and mentioning it addresses the agent; never your own token, or your own requests would count as the agent\'s and be dropped. personal: the agent acts with your personal access tokens and marks and signs what it writes; a line starting with the trigger word and a colon addresses the commenter\'s own agent, and naming someone before the trigger (@someone agent:) addresses that person\'s agent; mentioning you alone reaches you. Also set Worker glab; see docs/006-deployment.md. Saving restarts dsh-superagent.' } },
-    { key: 'workerCli', type: 'text', label: { zh: '执行器的 glab', en: 'Worker glab' },
-      hint: { zh: '只在身份为 personal 时需要：登录同一个账号、令牌只有 read_api 和 write_repository 的 glab 包装脚本。执行器用它读 GitLab 和推送分支，写评论、开 MR 都经 dsh-superagent。', en: 'Needed only with personal identity: a glab wrapper signed in to the same account with a token that has only read_api and write_repository. The Executor reads GitLab and pushes branches with it; notes and MRs are written through dsh-superagent.' } },
-    { key: 'trigger', type: 'text', pattern: '[A-Za-z][A-Za-z0-9_\\-]{0,31}', label: { zh: '触发词', en: 'Trigger' },
-      hint: { zh: '身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体：不 @ 任何人时找评论者自己的 agent，写 @某人 则找那个人的 agent，例如 agent: 把间距改成 8px 是找你自己的，@chenhuang agent: 是找 chenhuang 的。要找你自己的 agent，也可以写 @你自己 agent:。引用和代码里的不算。', en: 'With personal identity, this word and a colon at a line start, after any mentions, addresses an agent: with no mention it addresses the commenter\'s own, while @someone addresses that person\'s, as in agent: set the gap to 8px (your own) or @chenhuang agent: (chenhuang\'s). You can also write @yourself agent: for your own. Quotes and code do not count.' } },
+    { key: 'workerCli', type: 'text', label: { zh: '主服务器的执行器 glab', en: 'Primary server\'s worker glab' },
+      hint: { zh: '主服务器上只在身份为 personal 时需要：登录同一个账号、令牌只有 read_api 和 write_repository 的 glab 包装脚本。执行器用它读 GitLab 和推送分支，写评论、开 MR 都经 dsh-superagent。', en: 'On the primary server, needed only with personal identity: a glab wrapper signed in to the same account with a token that has only read_api and write_repository. The Executor reads GitLab and pushes branches with it; notes and MRs are written through dsh-superagent.' } },
+    { key: 'trigger', type: 'text', pattern: '[A-Za-z][A-Za-z0-9_\\-]{0,31}', label: { zh: '主服务器的触发词', en: 'Primary server\'s trigger' },
+      hint: { zh: '主服务器上身份为 personal 时，行首（前面可以有 @ 某人）写这个词加冒号就是找智能体：不 @ 任何人时找评论者自己的 agent，写 @某人 则找那个人的 agent，例如 agent: 把间距改成 8px 是找你自己的，@chenhuang agent: 是找 chenhuang 的。要找你自己的 agent，也可以写 @你自己 agent:。引用和代码里的不算。', en: 'On the primary server with personal identity, this word and a colon at a line start, after any mentions, addresses an agent: with no mention it addresses the commenter\'s own, while @someone addresses that person\'s, as in agent: set the gap to 8px (your own) or @chenhuang agent: (chenhuang\'s). You can also write @yourself agent: for your own. Quotes and code do not count.' } },
     { key: 'pollSeconds', type: 'number', advanced: true, min: 60, max: 3600, label: { zh: '轮询间隔 / 秒', en: 'Polling interval / seconds' } },
     { key: 'failuresBeforeError', type: 'number', advanced: true, min: 1, max: 20, label: { zh: '连续失败几次后报告异常', en: 'Failed polls before reporting an error' }, hint: { zh: '单次网络中断会在下一次轮询时自动重试，不必报告。', en: 'A single network interruption is retried on the next poll and need not be reported.' } },
     { key: 'observeIssues', type: 'switch', label: { zh: '接收项目里的新 Issue', en: 'Receive new Issues in the project' },
@@ -103,11 +145,12 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
   // Thread ids: `mr:<iid>`/`issue:<iid>` (primary), `<repo>:mr:<iid>`/`<repo>:issue:<iid>` (companion), and `ci:<branch>` /
   // `ci:<repo>:<branch>` for pipelines.
   threadProblem: id => parseThreadId(id) || parseCiThread(id) ? undefined
-    : `A GitLab thread is gitlab:mr:<iid> for a merge request or gitlab:issue:<iid> for an Issue, optionally prefixed by a companion repository id (gitlab:<repo>:mr:<iid>), or gitlab:ci:<branch> / gitlab:ci:<repo>:<branch> for a pipeline${/^\d+$/.test(id) ? `, such as gitlab:mr:${id}` : ''}`,
-  // `!12` names MR 12 and `#12` Issue 12 of the primary repository (a companion reference like `web!12` is not resolved).
-  // An Issue or MR page link names its project: with the deployment's repository catalog it resolves only to the repository
-  // whose canonical project it names (so a companion URL is never misread as the primary repository's Thread), and without a
-  // catalog it falls back to the primary repository, as before.
+    : `A GitLab thread is gitlab:mr:<iid> for a merge request or gitlab:issue:<iid> for an Issue, optionally prefixed by another repository id, a companion or a server id (gitlab:<repo>:mr:<iid>), or gitlab:ci:<branch> / gitlab:ci:<repo>:<branch> for a pipeline${/^\d+$/.test(id) ? `, such as gitlab:mr:${id}` : ''}`,
+  // `!12` names MR 12 and `#12` Issue 12 of the primary repository (a short reference like `web!12` is not resolved).
+  // An Issue or MR page link names its project and, in a full URL, its server: with the deployment's repository catalog it
+  // resolves only to the repository whose canonical project (and server, for a URL) it names, so a companion URL or another
+  // GitLab server's project is never misread as the primary repository's Thread; without a catalog it falls back to the
+  // primary repository, as before.
   find: (query, repos) => {
     const text = query.trim()
     const short = /^([!#])(\d+)$/.exec(text)
@@ -115,7 +158,9 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
     const page = pageOf(text)
     if (!page) return { threads: [], terms: [] }
     if (!repos) return { threads: [`${SOURCE}:${threadId(page.isMr, page.iid)}`], terms: [] }
-    const repo = repos.find(item => item.project.toLowerCase() === page.project.toLowerCase())
+    const host = page.host?.toLowerCase()
+    const matches = repos.filter(item => item.project.toLowerCase() === page.project.toLowerCase() && (!host || serverHost(item.web) === host))
+    const repo = matches.length === 1 ? matches[0] : undefined
     return { threads: repo ? [`${SOURCE}:${threadId(page.isMr, page.iid, repo.id)}`] : [], terms: [] }
   },
   policy: {
@@ -142,10 +187,10 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
   },
   environment: {
     variables: [
-      { key: 'DSH_SUPERAGENT_GITLAB_URL', description: { zh: 'GitLab 的地址，https://主机[:端口]', en: 'The GitLab server\'s address, https://host[:port]' } },
+      { key: 'DSH_SUPERAGENT_GITLAB_URL', description: { zh: '这个工单所属仓库的 GitLab 服务器地址，https://主机[:端口]', en: 'The GitLab server of this ticket\'s repository, https://host[:port]' } },
       { key: 'DSH_SUPERAGENT_GITLAB_PROJECT', description: { zh: '这个工单所属仓库的项目，group/name（没有工单时是主仓库）。智能体在这里开的 MR，源分支最后一段是 DSH_SUPERAGENT_NAME 时（例如 agent/$DSH_SUPERAGENT_NAME）会关联到工单', en: 'The project of this ticket\'s repository, as group/name (the primary repository when there is no ticket). An MR the agent opens here from a branch whose last path segment is DSH_SUPERAGENT_NAME (for example agent/$DSH_SUPERAGENT_NAME) binds to the ticket' } },
       { key: 'DSH_SUPERAGENT_GITLAB_PROJECT_ID', description: { zh: '这个工单所属仓库项目的数字 id，glab api 的 projects/<id>/… 路径用它', en: 'The numeric id of this ticket\'s repository project, which glab api paths projects/<id>/… take' } },
-      { key: 'DSH_SUPERAGENT_GITLAB_ACCOUNT', description: { zh: '智能体的 GitLab 用户名；glab 以它登录，GitLab 操作都用 glab，不用其他账号或凭据', en: 'The agent\'s GitLab username. glab is signed in to it; use glab for every GitLab operation, and never another account or credential' } },
+      { key: 'DSH_SUPERAGENT_GITLAB_ACCOUNT', description: { zh: '这个工单所属 GitLab 服务器上智能体的用户名；glab 以它登录，GitLab 操作都用 glab，不用其他账号或凭据', en: 'The agent\'s GitLab username on this ticket\'s server. glab is signed in to it; use glab for every GitLab operation, and never another account or credential' } },
       { key: 'DSH_SUPERAGENT_GITLAB_IDENTITY', description: { zh: 'dedicated：glab 登录的是智能体自己的账号；personal：是一个人的账号，智能体写的内容由 dsh-superagent 标记和署名，没有标记的是那个人自己写的', en: 'dedicated: glab is signed in to the agent\'s own account; personal: to a person\'s own account, where dsh-superagent marks and signs what the agent writes and a note of the account without the mark is the person\'s own' } },
       { key: 'DSH_SUPERAGENT_GITLAB_TRIGGER', description: { zh: 'personal 时，人在行首写这个词加冒号来找智能体：不 @ 人时找自己的 agent，@某人 加触发词找那个人的 agent', en: 'With personal, people address an agent by this word and a colon at a line start: alone it addresses their own agent, and after @someone that person\'s agent' } },
       { key: 'DSH_SUPERAGENT_GITLAB_COMMIT_EMAIL', description: { zh: '智能体账号的提交邮箱。这里的 git 没有身份：按提示词写明的作者提交，没有写明时用智能体账号和这个邮箱', en: 'Commit email of the agent\'s account. git has no identity here: commit as the author these instructions name, or as the agent\'s account with this email when they name none' } },
@@ -154,9 +199,10 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       { key: 'DSH_SUPERAGENT_GITLAB_MR_HEAD', description: { zh: '接下工单的 MR 的 head 引用 refs/merge-requests/<iid>/head；不是 MR 时为空', en: 'Head ref refs/merge-requests/<iid>/head of the MR that started the ticket; empty when it was not an MR' } },
     ],
     values: ({ deployment, trigger, repo: repoInput, ticket }) => {
-      const gitlab = deployment.gitlab
-      // A ticket's repository decides the project; without one, the primary repository is named.
-      const repo = gitlab ? repoOf(deployment, ticket?.repoId ?? repoInput?.id ?? 'main') : undefined
+      // A GitLab ticket's repository decides the project and its server; another forge's ticket, or none, names the primary.
+      const selected = deployment.gitlab ? repoOf(deployment, ticket?.repoId ?? repoInput?.id ?? 'main') : undefined
+      const repo = selected?.forge === 'gitlab' ? selected : undefined
+      const gitlab = repo ? gitlabForRepo(deployment, repo) : deployment.gitlab
       const iid = trigger?.threads[0]?.source === SOURCE ? Number(trigger.meta.iid) || 0 : 0
       const isMr = iid > 0 && trigger?.meta.isMr === true
       return { DSH_SUPERAGENT_GITLAB_URL: gitlab?.url ?? '', DSH_SUPERAGENT_GITLAB_PROJECT: repo?.project ?? '',
@@ -172,7 +218,21 @@ export const gitlabKind: SourceKind<GitlabConfig> = {
       ? { zh: `本人账号 @${deployment.gitlab.login}，智能体写的内容带标记和署名`, en: `Own account @${deployment.gitlab.login}; what the agent writes is marked and signed` }
       : { zh: `当前账号 @${deployment.gitlab.login}`, en: `Current account @${deployment.gitlab.login}` },
     project: { zh: `项目 id ${deployment.gitlab.projectId}`, en: `Project id ${deployment.gitlab.projectId}` },
+    ...extraServerFacts(deployment, policy),
   } : {},
+}
+/** The account and warnings of each additional GitLab server, shown below the server list; empty without additional servers. */
+function extraServerFacts(deployment: Pick<Deployment, 'gitlab' | 'gitlabAccounts'>, policy: Record<string, unknown> | undefined): Record<string, Localized | string> {
+  const extras = gitlabAccountsOf(deployment).slice(1)
+  if (!extras.length) return {}
+  const notes = extras.map(gitlab => {
+    const warnings = [...Object.values(dedicatedFacts(gitlab, policy)), ...Object.values(personalFacts(gitlab)), ...Object.values(expiryFacts(gitlab))]
+    const state = gitlab.identity === 'personal' ? `personal @${gitlab.login}` : `dedicated @${gitlab.login}`
+    return { zh: `${gitlab.host}：${state}`, en: `${gitlab.host}: ${state}`, warnings }
+  })
+  const zh = notes.map(note => [note.zh, ...note.warnings.map(warning => warning.zh)].join(' ')).join('；')
+  const en = notes.map(note => [note.en, ...note.warnings.map(warning => warning.en)].join(' ')).join('; ')
+  return { servers: { zh: `其他服务器：${zh}`, en: `Other servers: ${en}` } }
 }
 /** Days before a token's expiry from which the panel warns. */
 const EXPIRY_WARNING_DAYS = 14
@@ -329,7 +389,7 @@ async function pollStream(ctx: SourceContext, round: Round, stream: 'issues' | '
   const path = `${stream}?updated_after=${encodeURIComponent(since)}&order_by=updated_at&sort=asc&per_page=100`
   const commands = ctx.commands.withSignal(round.signal).withRepo(repo.id)
   const items = await commands.gitlabPages(ItemSchema, path, round.tally)
-  const gitlab = gitlabOf(ctx.deployment)
+  const gitlab = gitlabForRepo(ctx.deployment, repo)
   let held: string | undefined
   for (const item of items) {
     // Stopping mid-list aborts before moving the cursor, so the unread items are read again.
@@ -384,7 +444,7 @@ async function intakeNotes(ctx: SourceContext, round: Round, ref: ItemRef, since
   const commands = ctx.commands.withSignal(round.signal).withRepo(repoId)
   const item = `${ref.isMr ? 'merge_requests' : 'issues'}/${ref.iid}`
   const discussions = await commands.gitlabPages(DiscussionSchema, `${item}/discussions?per_page=100`, round.tally)
-  const gitlab = gitlabOf(ctx.deployment)
+  const gitlab = gitlabForRepo(ctx.deployment, repoOf(ctx.deployment, repoId))
   const thread = threadId(true, ref.iid, repoId)
   const mine = gitlab.identity === 'personal'
     ? ref.isMr && ctx.tickets.open().some(ticket => ticket.follows?.some(item => item.own && item.thread === `${SOURCE}:${thread}`))
@@ -470,7 +530,7 @@ async function pollProjectCi(ctx: SourceContext, round: Round, repo: RepoAccount
     const thread = repo.id === 'main' ? `ci:${branch}` : `ci:${repo.id}:${branch}`
     if (known && JSON.stringify(now) !== JSON.stringify(known)) {
       revision += 1
-      const { url } = gitlabOf(ctx.deployment)
+      const { url } = gitlabForRepo(ctx.deployment, repo)
       const resource = repo.id === 'main' ? `gitlab/commits/${sha}/pipelines` : `gitlab/${repo.id}/commits/${sha}/pipelines`
       const summary = ciSummary(snapshot, where, resource)
       await ctx.receive(branchCiTrigger(branch, revision, summary, `${url}/${repo.project}/-/pipelines/${pipeline.id}`, repo))

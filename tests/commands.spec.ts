@@ -8,7 +8,7 @@ import { githubChannel } from '../src/sources/github-trigger.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { key, type OutboundMessage } from '../src/core/index.ts'
-import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testLegacyGitlab, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 afterEach(() => vi.restoreAllMocks())
 const sources = new SourceRegistry(() => SettingsSchema.parse({}))
 sources.register(feishuKind); sources.register(githubKind)
@@ -226,6 +226,20 @@ describe('GitLab calls', () => {
     // Unknown repository ids are refused naming the catalog.
     expect(() => value.withRepo('nope')).toThrow('Unknown repository "nope"; this deployment\'s repositories are main, web')
     expect(() => web.withRepo('')).toThrow('Unknown repository ""')
+  })
+  it('routes each repository to its own GitLab server, glab and project id', async () => {
+    const multi = testMultiGitlabDeployment({ gitlab: testGitlab({ cli: '/path/agent-glab' }), legacy: testLegacyGitlab({ cli: '/path/legacy-glab' }) })
+    const value = new Commands(() => multi, {}, new AbortController().signal)
+    const run = vi.spyOn(Commands.prototype, 'run').mockResolvedValue('{}')
+    expect(value.repo).toMatchObject({ id: 'main', project: 'acme/widgets', projectId: 42 })
+    await value.withRepo('legacy').gitlab(z.unknown(), 'issues/12')
+    expect(run).toHaveBeenLastCalledWith('/path/legacy-glab', ['api', '--hostname', 'gitlab.legacy.example.com', 'projects/101/issues/12'])
+    await value.withRepo('legacy-web').gitlabPages(z.unknown(), 'issues')
+    expect(run).toHaveBeenLastCalledWith('/path/legacy-glab', ['api', '--hostname', 'gitlab.legacy.example.com', 'projects/102/issues', '--paginate', '--output', 'ndjson'])
+    await value.withRepo('legacy').glab(['api', '--hostname', 'gitlab.legacy.example.com', 'user'])
+    expect(run).toHaveBeenLastCalledWith('/path/legacy-glab', ['api', '--hostname', 'gitlab.legacy.example.com', 'user'])
+    await value.withRepo('main').gitlab(z.unknown(), 'issues/1')
+    expect(run).toHaveBeenLastCalledWith('/path/agent-glab', ['api', '--hostname', 'gitlab.example.com', 'projects/42/issues/1'])
   })
   it('scopes GitHub calls to the deployment\'s single repository and refuses unknown repositories', async () => {
     const value = new Commands(() => deployment, {}, new AbortController().signal)

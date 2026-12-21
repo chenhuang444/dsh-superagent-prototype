@@ -7,8 +7,8 @@ import { forgeOf } from '../src/forge/index.ts'
 import { gitlabThreadContext, jobCheck, readGitlab, readGitlabPath } from '../src/sources/gitlab-read.ts'
 import { ciCounts, ciFailures, ciSummary } from '../src/sources/github-read.ts'
 import { noteTrigger, NoteSchema } from '../src/sources/gitlab-trigger.ts'
-import { testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
-import { diffNote, discussion, gitlabHost, glab, issue, mr, note, WEB, WEB_REPO, webIssue, webMr } from './fixtures/gitlab.ts'
+import { testGitlabDeployment, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { diffNote, discussion, gitlabHost, glab, glabServers, issue, mr, note, WEB, WEB_REPO, webIssue, webMr } from './fixtures/gitlab.ts'
 
 const deployment = testMultiRepoDeployment()
 const commands = new Commands(() => deployment, {}, new AbortController().signal)
@@ -18,7 +18,7 @@ afterEach(() => vi.restoreAllMocks())
 
 it('registers the GitLab forge with its review parameter, resources and repository reads', () => {
   expect(forgeOf('gitlab')).toBe(gitlabForge)
-  expect(gitlabForge).toMatchObject({ kind: 'gitlab', source: 'gitlab', setupFields: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos'], skill: 'gitlab',
+  expect(gitlabForge).toMatchObject({ kind: 'gitlab', source: 'gitlab', setupFields: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos', 'servers', 'extraRepos'], skill: 'gitlab',
     resource: { prefix: 'gitlab/' }, review: { param: { name: 'mr_number' } } })
   expect(gitlabForge.review.param.describe({ kind: 'gitlab', login: 'agent-bot', email: '', repository: '', web: '' })).toContain('agent-bot')
 })
@@ -175,4 +175,23 @@ it('reads a companion Trigger\'s thread context from its own repository, and the
     { iid: 34, isMr: true, url: `${WEB}/-/merge_requests/34` }, AGENT)!
   await gitlabThreadContext.read(commands, plain, 'thread', undefined, {})
   expect(main.calls.every(call => call.project === 42)).toBe(true)
+})
+
+
+it('reads an additional GitLab server\'s originals and files through that server', async () => {
+  const multi = testMultiGitlabDeployment()
+  const h = gitlabHost({}, { deployment: multi })
+  const old = 'gitlab.legacy.example.com'
+  const oldWeb = 'https://gitlab.legacy.example.com/legacy/app'
+  const legacyMr = mr(7, { project_id: 101, source_project_id: 101, target_project_id: 101, web_url: `${oldWeb}/-/merge_requests/7` })
+  const api = glabServers(h.commands, {
+    [`${old} 101 merge_requests/7`]: legacyMr,
+    [`${old} 101`]: { default_branch: 'main' },
+    [`${old} 101 repository/files/src%2Flegacy.ts/raw`]: 'legacy export\n',
+  })
+  expect(await readGitlab(h.commands, 'gitlab/legacy/merge_requests/7')).toMatchObject({ iid: 7, url: `${oldWeb}/-/merge_requests/7` })
+  expect(await gitlabForge.readPath(h.commands, repoOf(h.deployment, 'legacy'), 'src/legacy.ts', 'file')).toBe('legacy export\n')
+  expect(await gitlabForge.resource.read(h.commands, 'gitlab/legacy/merge_requests/7')).toMatchObject({ iid: 7 })
+  expect(api.calls.every(call => call.host === old && call.project === 101)).toBe(true)
+  h.store.close()
 })

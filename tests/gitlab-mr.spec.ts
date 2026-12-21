@@ -2,10 +2,10 @@ import { AGENT } from './fixtures/gitlab-identity.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { reviewOf } from '../src/forge/review.ts'
 import { feishuTrigger } from '../src/sources/feishu.ts'
-import { claimMr, mrEndNotices, mrOf, MrSchema, observeMr, type Mr } from '../src/sources/gitlab-mr.ts'
+import { agentMr as isAgentMr, claimMr, mrEndNotices, mrOf, MrSchema, observeMr, type Mr } from '../src/sources/gitlab-mr.ts'
 import { markerOf } from '../src/sources/gitlab-identity.ts'
 import { itemTrigger } from '../src/sources/gitlab-trigger.ts'
-import { testGitlab, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { testGitlab, testLegacyGitlab, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
 import { agentMr, agentWebMr, execution, gitlabHost, glab, mr, ticket, WEB, WEB_REPO, webMr } from './fixtures/gitlab.ts'
 
 afterEach(() => vi.restoreAllMocks())
@@ -211,5 +211,28 @@ it('never binds a review to a context ticket: claim refuses it and auto-claim sk
     follows: [{ thread: 'gitlab:web:mr:7', own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'merged' } }],
     channels: [{ source: 'feishu', thread: 'feishu:oc_1', address: { chatId: 'oc_1' } }] })
   expect(mrEndNotices(stray, 'fix', deployment)).toEqual([])
+  h.store.close()
+})
+
+
+it('binds, guards and ends a ticket\'s MR on an additional GitLab server through that server\'s account and address', async () => {
+  const multi = testMultiGitlabDeployment({ gitlab: testGitlab({ identity: 'personal', login: 'alice', workerCli: '/bin/false' }),
+    legacy: testLegacyGitlab({ identity: 'dedicated', login: 'legacy-bot' }) })
+  const h = gitlabHost({}, { deployment: multi })
+  const old = 'https://gitlab.legacy.example.com/legacy/app'
+  const legacyMr = (iid: number, fields: Record<string, unknown> = {}) =>
+    mr(iid, { project_id: 101, source_project_id: 101, target_project_id: 101, web_url: `${old}/-/merge_requests/${iid}`, ...fields })
+  const byLegacy = (iid: number, branch: string, fields: Record<string, unknown> = {}) =>
+    legacyMr(iid, { author: { id: 9, username: 'legacy-bot' }, source_branch: branch, ...fields })
+  h.store.tickets.save(ticket('t1', { execution: execution('legacy-one', { repoId: 'legacy' }),
+    channels: [{ source: 'feishu', thread: 'feishu:oc_1', address: { chatId: 'oc_1' } }] }))
+  // Only the legacy server's account owns an MR there; the primary server's `agent-bot` does not.
+  expect(isAgentMr(parsed(legacyMr(9, { author: { id: 7, username: 'agent-bot' }, source_branch: 'agent/legacy-one' })), multi, [], 'legacy')).toBe(false)
+  expect(await observeMr(h.ctx, parsed(byLegacy(9, 'agent/legacy-one')), 'legacy')).toBe(false)
+  expect(h.store.tickets.get('t1')!.follows).toEqual([{ thread: 'gitlab:legacy:mr:9', own: true }])
+  expect(await observeMr(h.ctx, parsed(byLegacy(9, 'agent/legacy-one', { state: 'merged', merged_at: '2026-09-02T00:00:00Z' })), 'legacy')).toBe(true)
+  expect(h.store.tickets.get('t1')).toMatchObject({ ended: { outcome: 'merged', at: '2026-09-02T00:00:00.000Z' } })
+  const notices = mrEndNotices(h.store.tickets.get('t1')!, '修一下老登录', multi)
+  expect(notices).toEqual([expect.objectContaining({ kind: 'notice', text: `[legacy!9](${old}/-/merge_requests/9) 已合并。` })])
   h.store.close()
 })

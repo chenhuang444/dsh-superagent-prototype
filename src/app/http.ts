@@ -1,6 +1,6 @@
 /** Loopback-only management HTTP routes with same-origin enforcement for the web panel. */
 import type { Context } from '@deepseek-ai/cordis'
-import { connectionsOf } from '../deployment.ts'
+import { connectionsOf, gitlabOf } from '../deployment.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
@@ -104,7 +104,7 @@ function setupView(runtime: HttpHost) {
     machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null, meegoProblem: runtime.meegoProblem ?? null,
     accounts: resolved ? { repository: resolved.repository, agent: resolved.account.login, forge: { kind: resolved.account.kind, login: resolved.account.login, repository: resolved.account.repository, web: resolved.account.web },
       connections: connectionsOf(resolved).map(item => ({ id: item.id, forge: item.forge, login: item.account.login, repository: item.account.repository, web: item.web,
-        ...(item.forge === 'gitlab' && resolved.gitlab ? { identity: resolved.gitlab.identity } : {}),
+        ...(item.forge === 'gitlab' ? { identity: gitlabOf(resolved, item.id).identity } : {}),
         ...(item.forge === 'gerrit' && resolved.gerrit ? { identity: resolved.gerrit.identity } : {}) })),
       feishu: resolved.feishu ? { appId: resolved.feishu.appId, brand: resolved.feishu.brand, botId: resolved.feishu.botId, name: resolved.feishu.name } : null } : null,
   }

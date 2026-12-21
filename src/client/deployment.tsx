@@ -67,6 +67,7 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
     const identity = 'identity' in connection ? connection.identity : undefined
     return [
       [t('deploymentForge'), connection.forge === primaryForge ? t('deploymentPrimaryConnection', { forge }) : forge],
+      [t('deploymentServer'), connection.web || '—'],
       [t('deploymentRepository'), connection.repository || '—'],
       [t('deploymentAccount'), `@${connection.login}`],
       ...identity ? [[t('deploymentIdentity'), t(`identity.${identity}`)] as [string, ReactNode]] : [],

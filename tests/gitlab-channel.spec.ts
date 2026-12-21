@@ -3,8 +3,8 @@ import type { OutboundMessage } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { DONE_EMOJI, gitlabLink, hasGitlabReactionTarget, sendGitlab } from '../src/sources/gitlab-channel.ts'
 import { gitlabChannel } from '../src/sources/gitlab-trigger.ts'
-import { testGitlab, testMultiRepoDeployment } from './fixtures/deployment.ts'
-import { glab, note, refused, WEB, WEB_REPO } from './fixtures/gitlab.ts'
+import { testGitlab, testLegacyGitlab, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { glab, glabServers, note, refused, WEB, WEB_REPO } from './fixtures/gitlab.ts'
 
 const commands = new Commands(() => testMultiRepoDeployment(), {}, new AbortController().signal)
 afterEach(() => vi.restoreAllMocks())
@@ -226,4 +226,31 @@ it('names a companion repository in the reply address, writes into its project, 
   expect(gitlabLink(primaryAddress, links)).toEqual({ url: `${WEB}/-/merge_requests/7`, label: { zh: 'GitLab !7 的讨论', en: 'Discussion on GitLab !7' } })
   // Without the server address the page falls back to the address's own URL, if any.
   expect(gitlabLink(channel.address, {}).url).toBe('')
+})
+
+
+it('writes on an additional GitLab server through its own account and project, and links to its address', async () => {
+  const multi = testMultiGitlabDeployment({ gitlab: testGitlab({ cli: '/path/agent-glab' }), legacy: testLegacyGitlab({ cli: '/path/legacy-glab' }) })
+  const commandsMulti = new Commands(() => multi, {}, new AbortController().signal)
+  const oldRepo = { id: 'legacy', project: 'legacy/app' }
+  const channel = gitlabChannel(false, 3, undefined, undefined, { note: '5' }, oldRepo)
+  const old = 'gitlab.legacy.example.com'
+  const api = glabServers(commandsMulti, {
+    [`${old} 101 issues/3/notes`]: (flags: string[]) => flags.includes('POST') ? { id: 9 } : [],
+    [`${old} 101 issues/3/notes/5/award_emoji`]: (flags: string[]) => flags.includes('POST') ? { id: 1, name: 'eyes', user: { username: 'legacy-bot' } } : [],
+  })
+  expect(await sendGitlab({ commands: commandsMulti }, message(channel))).toBe('sent')
+  expect(await sendGitlab({ commands: commandsMulti }, ack(channel))).toBe('sent')
+  expect(api.calls).toHaveLength(4)
+  expect(api.calls.every(call => call.host === old && call.program === '/path/legacy-glab' && call.project === 101)).toBe(true)
+  expect(api.calls[0]).toMatchObject({ path: 'issues/3/notes?per_page=100', flags: ['--paginate', '--output', 'ndjson'] })
+  expect(api.calls[1]).toMatchObject({ path: 'issues/3/notes', flags: ['-X', 'POST', '-f', `body=On it.\n\n${marker}`] })
+  expect(api.calls[2]).toMatchObject({ path: 'issues/3/notes/5/award_emoji?per_page=100', flags: ['--paginate', '--output', 'ndjson'] })
+  expect(api.calls[3]).toMatchObject({ path: 'issues/3/notes/5/award_emoji', flags: ['-X', 'POST', '-f', 'name=eyes'] })
+  // The link resolves the repository's own server from the map, while an address without a repository uses the primary one.
+  const links = { repository: 'acme/widgets', gitlab: { url: 'https://gitlab.example.com',
+    repos: { main: 'https://gitlab.example.com', legacy: 'https://gitlab.legacy.example.com' } } }
+  expect(gitlabLink(channel.address, links)).toEqual({ url: 'https://gitlab.legacy.example.com/legacy/app/-/issues/3',
+    label: { zh: 'GitLab legacy#3', en: 'GitLab legacy#3' } })
+  expect(gitlabLink(gitlabChannel(false, 12).address, links).url).toBe('https://gitlab.example.com/acme/widgets/-/issues/12')
 })

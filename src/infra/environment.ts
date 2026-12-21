@@ -144,7 +144,7 @@ function meegleShim(cli: string, profile: string, run: (program: string) => stri
  * (`ForgeEnvironment.hooks`), which the agent's git configuration then names in `core.hooksPath`; duplicate shim names keep the first.
  * With the Meego Source's meegle (`deployment.meego`), workers get a read-only `meegle` too, which the blocked commands cannot block.
  */
-type EnvironmentDeployment = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'gerrit' | 'forges' | 'connections' | 'feishu' | 'meego'>
+type EnvironmentDeployment = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'gitlabAccounts' | 'gerrit' | 'forges' | 'connections' | 'feishu' | 'meego'>
 /** The per-forge worker environments of a deployment: the explicit one(s), else all active forges (primary first). */
 export async function forgeEnvironments(deployment: EnvironmentDeployment, forge?: ForgeEnvironment | readonly ForgeEnvironment[]): Promise<ForgeEnvironment[]> {
   if (forge) return Array.isArray(forge) ? [...forge] : [forge as ForgeEnvironment]

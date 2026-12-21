@@ -1,7 +1,7 @@
 /** Executor Session tools for reading ticket context, acknowledging requests, managing threads, handing back out-of-scope triggers, messaging group peers, and reporting status. */
 import { z } from 'zod'
 import { liveTicket, ticketRepoId, ticketRepoRole, tierLabel, type EngineForExecutor, type Ticket } from '../../core/index.ts'
-import { accountOf, repoForTicket } from '../../deployment.ts'
+import { accountOfRepo, repoForTicket } from '../../deployment.ts'
 import { forgeOf } from '../../forge/index.ts'
 import { tierModel, workerSessionId } from '../../executor/dsh.ts'
 import { allowedSender } from '../../policy.ts'
@@ -48,7 +48,8 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
   const kind = ticketForge(deployment, ticket, host.forge.kind)
   const forge = host.forgeFor?.(kind) ?? (host.forge.kind === kind ? host.forge : forgeOf(kind))
   const context = host.forgeContextFor?.(kind) ?? host.forgeContext
-  const account = deployment.account?.kind === kind ? deployment.account : accountOf(deployment, kind)
+  // The account of the ticket's own repository, so its review description names the right GitLab server's account.
+  const account = accountOfRepo(deployment, repoForTicket(deployment, ticket))
   const reviewParam = forge.review.param.name
   // The review parameter keeps its place among the others, so a GitHub deployment's schema stays as it was.
   const reviewField = { [reviewParam]: z.number().int().positive().nullish().describe(forge.review.param.describe(account)) }

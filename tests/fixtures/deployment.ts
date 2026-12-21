@@ -99,3 +99,33 @@ export const testMultiRepoDeployment = (overrides: Partial<Deployment> & { gitla
   return testGitlabDeployment({ ...overrides, repos: overrides.repos
     ?? [testGitlabRepo('main', repository, { projectId: gitlab.projectId }), testGitlabRepo('web', 'acme/web', { projectId: 43 })] })
 }
+/** The agent's account on a second GitLab server, `https://gitlab.legacy.example.com`, project `legacy/app` (id 101). */
+export const testLegacyGitlab = (overrides: Partial<GitlabAccount> = {}): GitlabAccount => ({
+  cli: '/bin/false', url: 'https://gitlab.legacy.example.com', host: 'gitlab.legacy.example.com', login: 'legacy-bot', id: 9,
+  email: 'legacy-bot@example.com', projectId: 101, identity: 'dedicated', trigger: 'agent', accessLevel: 30, ...overrides,
+})
+/**
+ * A GitLab deployment with two servers: the primary `main` (`acme/widgets`, id 42) plus companions `web` (`acme/web`, id 43),
+ * and the additional `legacy` server (`legacy/app`, id 101) with companion `legacy-web` (`legacy/web`, id 102). The legacy
+ * server's primary repository id is its server id, `legacy`.
+ */
+export const testMultiGitlabDeployment = (overrides: Partial<Deployment> & { gitlab?: GitlabAccount; legacy?: GitlabAccount } = {}): Deployment => {
+  const { legacy: legacyOverride, ...rest } = overrides
+  const gitlab = overrides.gitlab ?? testGitlab()
+  const legacy = legacyOverride ?? testLegacyGitlab()
+  const repository = overrides.repository ?? 'acme/widgets'
+  const primaryAccount = { kind: 'gitlab' as const, login: gitlab.login, email: gitlab.email, repository, web: gitlab.url }
+  const legacyAccount = { kind: 'gitlab' as const, login: legacy.login, email: legacy.email, repository: 'legacy/app', web: legacy.url }
+  const repos = overrides.repos ?? [
+    testGitlabRepo('main', repository, { projectId: gitlab.projectId, connection: 'gitlab' }),
+    testGitlabRepo('web', 'acme/web', { projectId: 43, connection: 'gitlab' }),
+    testGitlabRepo('legacy', 'legacy/app', { projectId: legacy.projectId, connection: 'legacy', web: legacy.url }),
+    testGitlabRepo('legacy-web', 'legacy/web', { projectId: 102, connection: 'legacy', web: legacy.url }),
+  ]
+  return {
+    ...testGitlabDeployment({ ...rest, gitlab, repository, repos: repos.filter(repo => repo.connection !== 'legacy') }),
+    repos, gitlab, gitlabAccounts: { legacy },
+    connections: [{ id: 'gitlab', forge: 'gitlab', source: 'gitlab', account: primaryAccount, web: gitlab.url },
+      { id: 'legacy', forge: 'gitlab', source: 'gitlab', account: legacyAccount, web: legacy.url }],
+  }
+}

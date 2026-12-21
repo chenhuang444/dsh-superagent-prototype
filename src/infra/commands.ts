@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import { gerritOf, githubOf, gitlabOf, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
+import { gerritOf, githubOf, gitlabForRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
 import { gerritRequest } from '../forge/gerrit-http.ts'
 
 const exec = promisify(execFile)
@@ -126,28 +126,31 @@ export class Commands {
     if (outside(path)) throw new Error('GitHub calls are restricted to the configured repository')
     return path ? `repos/${this.repository}/${path}` : `repos/${this.repository}`
   }
-  /** Runs the agent's glab and parses its JSON output; callers should prefer `gitlab`, which is restricted to the configured project. */
-  async glab<T>(args: string[]): Promise<T> { return JSON.parse(await this.run(gitlabOf(this.deployment).cli, args)) as T }
+  /** Runs the agent's glab for the bound repository's GitLab server and parses its JSON output; callers should prefer `gitlab`, which is restricted to the configured project. */
+  async glab<T>(args: string[]): Promise<T> { return JSON.parse(await this.run(this.gitlabAccount().cli, args)) as T }
   /**
    * Calls the GitLab API on a path within the configured project (`''` names the project), validating JSON output when a
-   * schema is provided or returning raw CLI output (such as a raw file) when omitted.
+   * schema is provided or returning raw CLI output (such as a raw file) when omitted. The repository's connection selects
+   * its GitLab server, glab and host; a companion on another GitLab server uses that server's credentials.
    * @throws CliError with GitLab's HTTP status as `code` on failure.
    */
   async gitlab<T>(schema: z.ZodType<T>, path: string, ...flags: string[]): Promise<T>
   async gitlab(path: string, ...flags: string[]): Promise<string>
   async gitlab<T>(schema: z.ZodType<T> | string, ...rest: string[]): Promise<T | string> {
-    if (typeof schema === 'string') return this.run(gitlabOf(this.deployment).cli, this.gitlabApi(schema, rest))
+    if (typeof schema === 'string') return this.run(this.gitlabAccount().cli, this.gitlabApi(schema, rest))
     const [path = '', ...flags] = rest
     return schema.parse(await this.glab(this.gitlabApi(path, flags)))
   }
   /** Fetches all pages of a GitLab API list within the configured project, skipping items that fail schema validation. */
   async gitlabPages<T>(item: z.ZodType<T>, path: string, tally?: Tally): Promise<T[]> {
-    const output = await this.run(gitlabOf(this.deployment).cli, this.gitlabApi(path, ['--paginate', '--output', 'ndjson']))
+    const output = await this.run(this.gitlabAccount().cli, this.gitlabApi(path, ['--paginate', '--output', 'ndjson']))
     return validItems(item, output.split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as unknown), tally)
   }
+  /** The GitLab account of the repository this instance is bound to: the primary server or its own additional server. */
+  private gitlabAccount() { return gitlabForRepo(this.deployment, this.repo) }
   private gitlabApi(path: string, flags: readonly string[]): string[] {
     if (outside(path)) throw new Error('GitLab calls are restricted to the configured project')
-    const { host } = gitlabOf(this.deployment)
+    const { host } = this.gitlabAccount()
     const { projectId } = this.repo
     if (projectId === undefined) throw new Error(`Repository ${this.repo.id} has no GitLab project id`)
     return ['api', '--hostname', host, path ? `projects/${projectId}/${path}` : `projects/${projectId}`, ...flags]

@@ -12,8 +12,8 @@ import { gitlabForge } from '../src/forge/gitlab.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import type { Tool } from '../src/app/tools/tool.ts'
-import { testDeployment, testGitlab, testGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
-import { agentMr, agentWebMr, execution, gitlabHost, glab, note, refused, ticket, WEB, WEB_REPO } from './fixtures/gitlab.ts'
+import { testDeployment, testGitlab, testGitlabDeployment, testLegacyGitlab, testMultiGitlabDeployment, testMultiRepoDeployment } from './fixtures/deployment.ts'
+import { agentMr, agentWebMr, execution, gitlabHost, glab, glabServers, note, refused, ticket, WEB, WEB_REPO } from './fixtures/gitlab.ts'
 
 afterEach(() => vi.restoreAllMocks())
 const signal = new AbortController().signal
@@ -274,5 +274,36 @@ it('keeps a primary ticket\'s scope to the primary repository even when it recor
   await expect(h.run('gitlab_mr_update', { iid: 7, title: 'x' })).rejects.toThrow('!7 is not an MR this ticket follows')
   await expect(h.run('gitlab_reply', { kind: 'issue', iid: 7, text: 'x' })).rejects.toThrow('#7 is not one of this ticket\'s GitLab threads')
   expect(calls.calls).toEqual([])
+  h.store.close()
+})
+
+
+it('writes on an additional GitLab server through that server\'s account, glab and project, and links there', async () => {
+  const multi = testMultiGitlabDeployment({ gitlab: testGitlab({ cli: '/path/agent-glab' }), legacy: testLegacyGitlab({ cli: '/path/legacy-glab' }) })
+  const h = gitlabHost({}, { deployment: multi })
+  h.store.tickets.save(ticket('t1', { execution: execution('legacy-fix', { repoId: 'legacy' }),
+    channels: [{ source: 'gitlab', thread: 'gitlab:legacy:issue:3', address: { kind: 'issue', iid: '3', repo: 'legacy', project: 'legacy/app' } }],
+    follows: [{ thread: 'gitlab:legacy:mr:9', own: true }] }))
+  const tools = new Map(gitlabTools(h.ctx, 't1').map(item => [item.name, item]))
+  const run = (name: string, args: unknown) => { const found: Tool = tools.get(name)!; return found.execute(found.schema.parse(args), signal) }
+  const legacy = 'gitlab.legacy.example.com'
+  const posted: string[] = []
+  const api = glabServers(h.commands, {
+    [`${legacy} 101 issues/3/notes`]: (flags: string[]) => flags.includes('POST') ? { id: 77 } : [],
+    [`${legacy} 101 merge_requests`]: (flags: string[]) => flags.includes('POST')
+      ? { iid: 12, title: 'Legacy fix', web_url: 'https://gitlab.legacy.example.com/legacy/app/-/merge_requests/12' } : [],
+    [`${legacy} 101`]: { default_branch: 'main' },
+  })
+  expect(await run('gitlab_reply', { kind: 'issue', iid: 3, text: 'On it.' })).toEqual({
+    note_id: 77, url: 'https://gitlab.legacy.example.com/legacy/app/-/issues/3#note_77', reused: false })
+  expect(posted).toEqual([])
+  expect(api.calls.every(call => call.host === legacy && call.program === '/path/legacy-glab' && call.project === 101)).toBe(true)
+  const post = api.calls.find(call => call.flags.includes('POST'))!
+  expect(post.flags.find(flag => flag.startsWith('body='))).toMatch(/^body=On it\.\n\n<!-- dsh-superagent:[0-9a-f]{32} -->$/)
+  expect(await run('gitlab_mr_create', { source_branch: 'agent/legacy-fix', title: 'Legacy fix', description: 'Fixes the legacy login.' })).toEqual({
+    mr_number: 12, url: 'https://gitlab.legacy.example.com/legacy/app/-/merge_requests/12', reused: false })
+  expect(api.calls.filter(call => call.host !== legacy || call.program !== '/path/legacy-glab' || call.project !== 101)).toEqual([])
+  // The old server's MR is written with its own project id and account; no call reaches the primary server.
+  expect(api.calls.filter(call => call.flags.includes('POST')).map(call => call.path)).toEqual(['issues/3/notes', 'merge_requests'])
   h.store.close()
 })

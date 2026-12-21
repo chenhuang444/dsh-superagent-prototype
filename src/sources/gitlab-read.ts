@@ -6,7 +6,7 @@ import { DiscussionSchema, isHumanUser, ItemSchema, noteKind, notePlace, NoteSch
   from './gitlab-trigger.ts'
 import type { ContextMessage, ThreadContext } from './kind.ts'
 import { byAgent, byOwner, type GitlabIdentity } from './gitlab-identity.ts'
-import { gitlabOf, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
+import { gitlabForRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
 
 const JobSchema = z.looseObject({ name: z.string(), status: z.string(), allow_failure: z.boolean().nullish() })
 type Job = z.infer<typeof JobSchema>
@@ -49,8 +49,8 @@ export async function readGitlabPath(commands: Commands, repo: RepoAccount, path
   return entries.map(entry => entry.name).filter(name => !hidden(name)).sort().join('\n')
 }
 
-/** The deployment's GitLab identity, which marks the agent's and the person's own messages under `personal`. */
-const identityOf = (commands: Commands): GitlabIdentity => gitlabOf(commands.deployment)
+/** The bound repository's GitLab identity, which marks the agent's and the person's own messages under `personal`. */
+const identityOf = (commands: Commands): GitlabIdentity => gitlabForRepo(commands.deployment, commands.repo)
 /** `agent` and `owner` under `personal`, where the agent and a person share one account; nothing under `dedicated`. */
 function whose(author: string, body: string | null | undefined, identity: GitlabIdentity): Pick<ContextMessage, 'agent' | 'owner'> {
   if (identity.identity !== 'personal') return {}

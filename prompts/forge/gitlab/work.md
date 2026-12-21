@@ -53,5 +53,5 @@ Use blocked only when implementation actually cannot proceed and a human must ac
 When the work ends with nothing for a human to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), report dropped: it closes the ticket without a message, and a person's later message on its threads resumes it (an unaddressed one resumes no merged or closed ticket).
 Call orchestrator_report with progress, ready, blocked, failed or dropped; include changes, tests actually run, risks, and the actual ticket MR number when available.
 Omit mr_number or use null if no MR exists; never fill it with a placeholder such as 1.
-A new MR must belong to this ticket branch in this ticket's repository project and the deployment's GitLab account; adopted work uses the original source MR.
+A new MR must belong to this ticket branch in this ticket's repository project and the GitLab account of that project's server; adopted work uses the original source MR.
 ready means reviewed implementation with relevant checks passed.

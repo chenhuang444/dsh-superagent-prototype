@@ -73,8 +73,29 @@ export const GitlabRepoConfigSchema = z.object({
 })
 export type GitlabRepoConfig = z.infer<typeof GitlabRepoConfigSchema>
 /**
- * The GitLab Source's configuration that setup reads: the server's address (`https://host[:port]`, no path), the project
- * (`group/name`, subgroups allowed), the agent's `glab`, and the companion repositories beyond the primary project.
+ * Another GitLab server connected beside the primary one: its own address, primary project, `glab`, identity and trigger.
+ * Its `id` is both the connection id and the repository id of its primary project; the server's other repositories are in
+ * `extraRepos`, each naming this id as its `connection`.
+ */
+export const GitlabServerConfigSchema = z.object({
+  id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a lowercase id of letters, digits and -, starting with a letter'),
+  url: z.string().trim().regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?)?$/, 'https://host[:port], without a path or trailing slash').default(''),
+  project: z.string().trim().regex(/^([A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+)?$/, 'group/name').default(''),
+  cli: z.string().trim().default(''),
+  identity: z.enum(['dedicated', 'personal']).default('dedicated'),
+  workerCli: z.string().trim().default(''),
+  trigger: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, 'a word of letters, digits, _ and -').default('agent'),
+})
+export type GitlabServerConfig = z.infer<typeof GitlabServerConfigSchema>
+/** A companion repository of another GitLab server: a companion repository plus the server id it belongs to. */
+export const GitlabExtraRepoConfigSchema = GitlabRepoConfigSchema.extend({
+  connection: z.string().trim().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a GitLab server id'),
+})
+export type GitlabExtraRepoConfig = z.infer<typeof GitlabExtraRepoConfigSchema>
+/**
+ * The GitLab Source's configuration that setup reads: the primary server's address (`https://host[:port]`, no path), the
+ * project (`group/name`, subgroups allowed), the agent's `glab`, the companion repositories beyond the primary project, and
+ * optional other GitLab servers with their own accounts and companion repositories.
  */
 export const GitlabAccountsSchema = z.object({
   url: z.string().trim().regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?)?$/, 'https://host[:port], without a path or trailing slash').default(''),
@@ -84,6 +105,8 @@ export const GitlabAccountsSchema = z.object({
   workerCli: z.string().trim().default(''),
   trigger: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, 'a word of letters, digits, _ and -').default('agent'),
   repos: z.array(GitlabRepoConfigSchema).max(LIMITS.repos).default([]),
+  servers: z.array(GitlabServerConfigSchema).max(LIMITS.repos).default([]),
+  extraRepos: z.array(GitlabExtraRepoConfigSchema).max(LIMITS.repos).default([]),
 })
 /**
  * Whose GitLab account the agent's glab holds: `dedicated`, an account of the agent's own (a bot, or a user made for it);
@@ -136,14 +159,16 @@ export interface Deployment extends Machine {
    * repository is also `repository` and `account.repository`, which existing callers keep reading.
    */
   repos: RepoAccount[]
-  /** The active code-host connections, the primary forge first; v1 has at most one per forge. */
+  /** The active code-host connections, the primary forge first; GitLab may have several servers (one per connection). */
   connections?: ForgeConnection[]
   /** The active forges, the primary first; absent on legacy records and derived from the accounts present. */
   forges?: ForgeKind[]
   /** The GitHub CLI and account, present only when this deployment has a GitHub connection. */
   github?: GithubAccount
-  /** The GitLab server, project and account, present only when this deployment has a GitLab connection. */
+  /** The primary GitLab server, project and account, present only when this deployment has a GitLab connection. */
   gitlab?: GitlabAccount
+  /** Accounts of additional GitLab servers besides the primary one, keyed by connection id (`GitlabServerConfig.id`). */
+  gitlabAccounts?: Record<string, GitlabAccount>
   /** The Gerrit server, projects and account, present only when this deployment has a Gerrit connection. */
   gerrit?: GerritAccount
   feishu?: FeishuBot
@@ -232,10 +257,42 @@ export function githubOf(deployment: Pick<Deployment, 'github'>): GithubAccount 
   if (!deployment.github) throw new Error('This deployment\'s code host is not GitHub')
   return deployment.github
 }
-/** The deployment's GitLab account; the GitLab Source and the GitLab forge run only when the forge is GitLab. @throws otherwise */
-export function gitlabOf(deployment: Pick<Deployment, 'gitlab'>): GitlabAccount {
+/** The connection id of the primary GitLab server; also its repository id is `main`. */
+export const GITLAB_PRIMARY = 'gitlab'
+/**
+ * The deployment's GitLab account for `connection`: the primary server by default (`gitlab`), or an additional server by its
+ * connection id. @throws when the deployment has no GitLab at all or no such server.
+ */
+export function gitlabOf(deployment: Pick<Deployment, 'gitlab' | 'gitlabAccounts'>, connection = GITLAB_PRIMARY): GitlabAccount {
   if (!deployment.gitlab) throw new Error('This deployment\'s code host is not GitLab')
-  return deployment.gitlab
+  if (connection === GITLAB_PRIMARY) return deployment.gitlab
+  const account = deployment.gitlabAccounts?.[connection]
+  if (!account) throw new Error(`This deployment has no GitLab server ${connection}`)
+  return account
+}
+/** The GitLab account a repository belongs to, by its connection; the primary for legacy records or callers without a repository. */
+export function gitlabForRepo(deployment: Pick<Deployment, 'gitlab' | 'gitlabAccounts'>, repo?: Pick<RepoAccount, 'connection'>): GitlabAccount {
+  return gitlabOf(deployment, repo?.connection ?? GITLAB_PRIMARY)
+}
+/** All resolved GitLab accounts, primary first, then additional servers in configured order. */
+export function gitlabAccountsOf(deployment: Pick<Deployment, 'gitlab' | 'gitlabAccounts'>): GitlabAccount[] {
+  return deployment.gitlab ? [deployment.gitlab, ...Object.values(deployment.gitlabAccounts ?? {})] : []
+}
+/**
+ * The ForgeAccount of the repository's own connection: primary first, then an additional GitLab server (or another forge's
+ * connection), deriving it from the forge's account when a legacy record or fixture has no `connections`.
+ */
+export function accountOfRepo(deployment: Pick<Deployment, 'account' | 'connections' | 'github' | 'gitlab' | 'gitlabAccounts' | 'gerrit'>,
+  repo: Pick<RepoAccount, 'id' | 'forge' | 'connection' | 'project'>): ForgeAccount {
+  const connection = deployment.connections?.find(item => item.id === (repo.connection ?? repo.forge))
+  if (connection) return connection.account
+  if (repo.forge === 'gitlab') {
+    const account = gitlabForRepo(deployment, repo)
+    return { kind: 'gitlab', login: account.login, email: account.email, repository: repo.project, web: account.url }
+  }
+  if (repo.forge === 'gerrit' && deployment.gerrit) return { kind: 'gerrit', login: deployment.gerrit.login, email: deployment.gerrit.email, repository: repo.project, web: deployment.gerrit.url }
+  if (repo.forge === 'github' && deployment.github) return { kind: 'github', login: deployment.github.login, email: deployment.github.noreply, repository: repo.project, web: 'https://github.com' }
+  return deployment.account?.kind === repo.forge ? deployment.account : accountOf(deployment, repo.forge)
 }
 /** The deployment's Gerrit account; the Gerrit Source and forge run only when the deployment has a Gerrit connection. @throws otherwise */
 export function gerritOf(deployment: Pick<Deployment, 'gerrit'>): GerritAccount {
@@ -411,12 +468,13 @@ const accessOf = (project: { permissions?: { project_access?: { access_level: nu
 /** The key under which two project paths name the same GitLab project: GitLab's paths compare without case. */
 const pathKey = (project: string): string => project.toLowerCase()
 /**
- * A catalog entry for a resolved GitLab project: the primary repository (`main`) or a companion from `repos`, with its
- * configured description and overrides, keeping only non-empty ones so an empty value falls back to the global one.
+ * A catalog entry for a resolved GitLab project: the primary repository (`main` for the primary server, the server id for
+ * another server) or a companion, with its configured description and overrides, keeping only non-empty ones so an empty
+ * value falls back to the global one.
  */
-function gitlabRepo(id: string, project: string, access: GitlabProjectInfo, web: string, extra: GitlabRepoConfig = { id, project }): RepoAccount {
+function gitlabRepo(id: string, project: string, access: GitlabProjectInfo, web: string, connection: string, extra: GitlabRepoConfig = { id, project }): RepoAccount {
   const description = extra.description?.trim(), prepare = extra.prepare, cleanup = extra.cleanup
-  return { id, forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project, projectId: access.id, ...access.default_branch ? { defaultBranch: access.default_branch } : {}, web,
+  return { id, forge: 'gitlab', source: 'gitlab', connection, project, projectId: access.id, ...access.default_branch ? { defaultBranch: access.default_branch } : {}, web,
     ...description ? { description } : {}, ...prepare?.trim() ? { prepare } : {}, ...cleanup?.trim() ? { cleanup } : {} }
 }
 type GitlabProjectInfo = z.infer<typeof GitlabProject>
@@ -436,70 +494,153 @@ function checkCompanionIds(repos: readonly GitlabRepoConfig[]): void {
     ids.add(repo.id)
   }
 }
-/**
- * Verify the agent's glab account on the configured GitLab server and its Developer (push) access to the configured project
- * and to each companion repository of the Source's `repos` list.
- * Every probe is `<cli> api --hostname <host> …`, so glab never falls back to another signed-in host. In personal mode it also
- * checks the worker's glab and both tokens (`resolveWorker`).
- */
-export async function resolveGitlab(machine: Machine, gitlab: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
-  const accounts = GitlabAccountsSchema.parse(gitlab ?? {})
-  const { url, project, repos: companions } = accounts
-  if (!url) throw new SetupError('gitlabUrlUnset')
-  if (!project) throw new SetupError('gitlabProjectUnset')
-  if (!accounts.cli) throw new SetupError('gitlabCliUnset')
+/** Rejects reserved and repeated additional-server ids; a server id is also its primary repository id. */
+function checkServerIds(servers: readonly GitlabServerConfig[]): void {
+  const reserved = [...RESERVED_REPO_IDS, GITLAB_PRIMARY] as const
+  const ids = new Set<string>()
+  for (const server of servers) {
+    if ((reserved as readonly string[]).includes(server.id)) {
+      throw new SetupError('gitlabServerReservedId', { server: server.id, reserved: reserved.join(', ') })
+    }
+    if (ids.has(server.id)) throw new SetupError('gitlabServerDuplicateId', { server: server.id })
+    ids.add(server.id)
+  }
+}
+/** Rejects a repository whose `connection` names no configured additional GitLab server. */
+function checkExtraRepoConnections(extraRepos: readonly GitlabExtraRepoConfig[], servers: readonly GitlabServerConfig[]): void {
+  const ids = servers.map(server => server.id)
+  for (const repo of extraRepos) {
+    if (!ids.includes(repo.connection)) {
+      throw new SetupError('gitlabRepoUnknownConnection', { repo: repo.id, connection: repo.connection, servers: ids.length ? ids.join(', ') : 'none' })
+    }
+  }
+}
+/** Rejects a repository id used twice anywhere in the deployment's GitLab catalog. */
+function checkGitlabRepoIds(repos: readonly GitlabRepoConfig[], servers: readonly GitlabServerConfig[], extraRepos: readonly GitlabExtraRepoConfig[]): void {
+  const seen = new Set<string>()
+  for (const id of ['main', ...repos.map(repo => repo.id), ...servers.map(server => server.id), ...extraRepos.map(repo => repo.id)]) {
+    if (seen.has(id)) throw new SetupError('gitlabRepoDuplicateId', { repo: id })
+    seen.add(id)
+  }
+}
+/** One GitLab server to resolve: the primary connection or an additional server from the Source's `servers`. */
+interface GitlabConnectionSpec {
+  id: string
+  primary: boolean
+  url: string
+  project: string
+  cli: string
+  identity: GitlabIdentityKind
+  workerCli: string
+  trigger: string
+  /** This connection's companion repositories, from `repos` (primary) or `extraRepos` (an additional server). */
+  companions: readonly GitlabRepoConfig[]
+  /** The additional server's configured id, absent for the primary server; used to name it in setup errors. */
+  server?: string
+}
+/** One resolved GitLab connection: its account, catalog and connection record. */
+interface ResolvedGitlabConnection {
+  account: GitlabAccount
+  forgeAccount: ForgeAccount
+  connection: ForgeConnection
+  repos: RepoAccount[]
+}
+async function resolveGitlabConnection(machine: Machine, spec: GitlabConnectionSpec, probe: Probe, path: string): Promise<ResolvedGitlabConnection> {
+  const { url, project, companions, server } = spec
+  const at: Record<string, string> = server ? { server } : {}
+  if (!url) throw new SetupError(server ? 'gitlabServerUrlUnset' : 'gitlabUrlUnset', at)
+  if (!project) throw new SetupError(server ? 'gitlabServerProjectUnset' : 'gitlabProjectUnset', at)
+  if (!spec.cli) throw new SetupError(server ? 'gitlabServerCliUnset' : 'gitlabCliUnset', at)
   let cli: string
-  try { cli = executable(accounts.cli, path, workerBin(machine.stateDir)) } catch (error) { throw new SetupError('gitlabCliMissing', { output: reason(error) }) }
+  try { cli = executable(spec.cli, path, workerBin(machine.stateDir)) } catch (error) {
+    throw new SetupError(server ? 'gitlabServerCliMissing' : 'gitlabCliMissing', { ...at, output: reason(error) })
+  }
   const { host, hostname } = new URL(url)
   const call: Call = (program, endpoint) => probe([program, 'api', '--hostname', host, endpoint])
   const api = (endpoint: string): Promise<string> => call(cli, endpoint)
-  const text = await api('user').catch((error: unknown) => { throw new SetupError('gitlabCliSignedOut', { host, output: reason(error) }) })
+  const text = await api('user').catch((error: unknown) => { throw new SetupError('gitlabCliSignedOut', { host, output: reason(error), ...at }) })
   const agent = parsed(GitlabUser, text)
-  if (!agent) throw new SetupError('gitlabNoAccount', { host })
+  if (!agent) throw new SetupError('gitlabNoAccount', { host, ...at })
   const login = agent.username
   // A project or group access token signs glab in as a bot user, which is never a person's own account.
-  if (accounts.identity === 'personal' && agent.bot) throw new SetupError('gitlabPersonalBot', { account: login })
+  if (spec.identity === 'personal' && agent.bot) throw new SetupError('gitlabPersonalBot', { account: login, host, ...at })
   // Use the canonical path returned by GitLab so a renamed or moved project matches what the API reports later.
   const access = parsed(GitlabProject, await api(`projects/${encodeURIComponent(project)}`).catch((error: unknown) => {
-    throw new SetupError('gitlabProjectUnreadable', { account: login, project, output: reason(error) })
+    throw new SetupError('gitlabProjectUnreadable', { account: login, project, host, output: reason(error), ...at })
   }))
-  if (!access) throw new SetupError('gitlabProjectUnreported', { project })
+  if (!access) throw new SetupError('gitlabProjectUnreported', { project, host, ...at })
   const repository = access.path_with_namespace
   const level = accessOf(access)
-  if (level < DEVELOPER) throw new SetupError('gitlabProjectReadOnly', { account: login, project: repository })
+  if (level < DEVELOPER) throw new SetupError('gitlabProjectReadOnly', { account: login, project: repository, host, ...at })
+  const primaryId = spec.primary ? 'main' : spec.id
   // Companion ids, then the configured paths, are checked before probing so an entry that can never resolve names itself.
   checkCompanionIds(companions)
-  const configured = new Map<string, string>([[pathKey(project), 'main'], [pathKey(repository), 'main']])
+  const configured = new Map<string, string>([[pathKey(project), primaryId], [pathKey(repository), primaryId]])
   for (const companion of companions) {
-    if (configured.has(pathKey(companion.project))) throw new SetupError('gitlabRepoDuplicateProject', { project: companion.project, repo: companion.id })
+    if (configured.has(pathKey(companion.project))) throw new SetupError('gitlabRepoDuplicateProject', { project: companion.project, repo: companion.id, host, ...at })
     configured.set(pathKey(companion.project), companion.id)
   }
   // Canonical paths are compared as each companion resolves, so renamed projects that land on the primary or on another
   // companion's canonical path are caught too.
-  const canonicalPaths = new Map<string, string>([[pathKey(repository), 'main']])
+  const canonicalPaths = new Map<string, string>([[pathKey(repository), primaryId]])
   const extras: RepoAccount[] = []
   for (const companion of companions) {
     const info = parsed(GitlabProject, await api(`projects/${encodeURIComponent(companion.project)}`).catch((error: unknown) => {
-      throw new SetupError('gitlabRepoUnreadable', { account: login, project: companion.project, repo: companion.id, output: reason(error) })
+      throw new SetupError('gitlabRepoUnreadable', { account: login, project: companion.project, repo: companion.id, host, output: reason(error), ...at })
     }))
-    if (!info) throw new SetupError('gitlabRepoUnreported', { project: companion.project, repo: companion.id })
+    if (!info) throw new SetupError('gitlabRepoUnreported', { project: companion.project, repo: companion.id, host, ...at })
     const canonical = info.path_with_namespace
     const owner = canonicalPaths.get(pathKey(canonical))
-    if (owner && owner !== companion.id) throw new SetupError('gitlabRepoDuplicateProject', { project: canonical, repo: companion.id })
+    if (owner && owner !== companion.id) throw new SetupError('gitlabRepoDuplicateProject', { project: canonical, repo: companion.id, host, ...at })
     canonicalPaths.set(pathKey(canonical), companion.id)
-    if (accessOf(info) < DEVELOPER) throw new SetupError('gitlabRepoReadOnly', { account: login, project: canonical, repo: companion.id })
-    extras.push(gitlabRepo(companion.id, canonical, info, url, companion))
+    if (accessOf(info) < DEVELOPER) throw new SetupError('gitlabRepoReadOnly', { account: login, project: canonical, repo: companion.id, host, ...at })
+    extras.push(gitlabRepo(companion.id, canonical, info, url, spec.id, companion))
   }
   const email = agent.commit_email || agent.email || `${agent.id}-${login}@users.noreply.${hostname}`
-  const common = { cli, url, host, login, id: agent.id, email, projectId: access.id, trigger: accounts.trigger, accessLevel: level,
+  const common = { cli, url, host, login, id: agent.id, email, projectId: access.id, trigger: spec.trigger, accessLevel: level,
     ...agent.bot ? { bot: true } : {} }
-  const resolved: GitlabAccount = accounts.identity === 'personal'
-    ? { ...common, identity: 'personal', ...await resolveWorker(machine, accounts.workerCli, call, cli, { id: agent.id, login }, host, path) }
+  const resolved: GitlabAccount = spec.identity === 'personal'
+    ? { ...common, identity: 'personal', ...await resolveWorker(machine, spec.workerCli, call, cli, { id: agent.id, login }, host, path) }
     : { ...common, identity: 'dedicated', ...await dedicatedExpiry(api) }
-  const repos = [gitlabRepo('main', repository, access, url), ...extras]
   const account: ForgeAccount = { kind: 'gitlab', login, email, repository, web: url }
-  return { ...machine, repository, forges: ['gitlab'], connections: [{ id: 'gitlab', forge: 'gitlab', source: 'gitlab', account, web: url }],
-    repos, gitlab: resolved, account }
+  return { account: resolved, forgeAccount: account, connection: { id: spec.id, forge: 'gitlab', source: 'gitlab', account, web: url },
+    repos: [gitlabRepo(primaryId, repository, access, url, spec.id), ...extras] }
+}
+/**
+ * Verify the agent's glab account on the configured GitLab server and its Developer (push) access to the configured project
+ * and to each companion repository of the Source's `repos` list, then resolve any additional GitLab servers from `servers` and
+ * their companion repositories from `extraRepos`. Every server keeps its own glab, identity, trigger, project and web address;
+ * the Source polls all of them. Every probe is `<cli> api --hostname <host> …`, so glab never falls back to another signed-in
+ * host. In personal mode it also checks the worker's glab and both tokens (`resolveWorker`).
+ */
+export async function resolveGitlab(machine: Machine, gitlab: unknown, probe: Probe, path = process.env.PATH ?? ''): Promise<Deployment> {
+  const config = GitlabAccountsSchema.parse(gitlab ?? {})
+  const { url, project, cli, identity, workerCli, trigger, repos, servers, extraRepos } = config
+  const primary = await resolveGitlabConnection(machine, { id: GITLAB_PRIMARY, primary: true, url, project, cli, identity, workerCli, trigger, companions: repos }, probe, path)
+  // Additional servers are validated after the primary server, so a primary setup error keeps its established code and order.
+  checkServerIds(servers)
+  checkExtraRepoConnections(extraRepos, servers)
+  checkGitlabRepoIds(repos, servers, extraRepos)
+  const hosts = new Set([new URL(url).host])
+  for (const server of servers) {
+    if (!server.url) throw new SetupError('gitlabServerUrlUnset', { server: server.id })
+    if (!server.project) throw new SetupError('gitlabServerProjectUnset', { server: server.id })
+    if (!server.cli) throw new SetupError('gitlabServerCliUnset', { server: server.id })
+    const { host } = new URL(server.url)
+    if (hosts.has(host)) throw new SetupError('gitlabServerDuplicateHost', { host, server: server.id })
+    hosts.add(host)
+  }
+  const resolvedExtras: ResolvedGitlabConnection[] = []
+  for (const server of servers) {
+    const companions = extraRepos.filter(repo => repo.connection === server.id)
+    resolvedExtras.push(await resolveGitlabConnection(machine, { ...server, primary: false, companions, server: server.id }, probe, path))
+  }
+  const all = [primary, ...resolvedExtras]
+  const account = primary.forgeAccount
+  return { ...machine, repository: account.repository, forges: ['gitlab'], connections: all.map(item => item.connection),
+    repos: all.flatMap(item => item.repos), gitlab: primary.account,
+    ...resolvedExtras.length ? { gitlabAccounts: Object.fromEntries(resolvedExtras.map(item => [item.connection.id, item.account])) } : {},
+    account }
 }
 /**
  * The day a dedicated account's token expires, which the panel warns about ahead of time; nothing when GitLab cannot report
@@ -527,13 +668,13 @@ type Tokens = Pick<GitlabAccount, 'workerCli' | 'expiresAt' | 'workerExpiresAt' 
  */
 async function resolveWorker(machine: Machine, name: string, call: Call, cli: string, agent: { id: number; login: string }, host: string,
   path: string): Promise<Tokens> {
-  if (!name) throw new SetupError('gitlabWorkerCliUnset')
+  if (!name) throw new SetupError('gitlabWorkerCliUnset', { host })
   let workerCli: string
-  try { workerCli = executable(name, path, workerBin(machine.stateDir)) } catch (error) { throw new SetupError('gitlabWorkerCliMissing', { output: reason(error) }) }
+  try { workerCli = executable(name, path, workerBin(machine.stateDir)) } catch (error) { throw new SetupError('gitlabWorkerCliMissing', { host, output: reason(error) }) }
   const text = await call(workerCli, 'user').catch((error: unknown) => { throw new SetupError('gitlabWorkerCliSignedOut', { host, output: reason(error) }) })
   const worker = parsed(GitlabUser, text)
   if (!worker) throw new SetupError('gitlabWorkerCliSignedOut', { host })
-  if (worker.id !== agent.id) throw new SetupError('gitlabWorkerOtherAccount', { account: agent.login, worker: worker.username })
+  if (worker.id !== agent.id) throw new SetupError('gitlabWorkerOtherAccount', { account: agent.login, worker: worker.username, host })
   /** The token `program` holds, or undefined when GitLab cannot report it. */
   const token = async (program: string) => {
     const answer = await call(program, 'personal_access_tokens/self').catch((error: unknown) => {
@@ -543,10 +684,10 @@ async function resolveWorker(machine: Machine, name: string, call: Call, cli: st
     return answer === undefined ? undefined : parsed(TokenSelf, answer)
   }
   const [main, own] = [await token(cli), await token(workerCli)]
-  if (main && !main.scopes.includes('api')) throw new SetupError('gitlabHostScopes', { scopes: listed(main.scopes) })
+  if (main && !main.scopes.includes('api')) throw new SetupError('gitlabHostScopes', { scopes: listed(main.scopes), host })
   if (own) {
     const extra = own.scopes.filter(scope => !WORKER_SCOPES.includes(scope)), missing = WORKER_REQUIRED.filter(scope => !own.scopes.includes(scope))
-    if (extra.length || missing.length) throw new SetupError('gitlabWorkerScopes', { extra: listed(extra), missing: listed(missing) })
+    if (extra.length || missing.length) throw new SetupError('gitlabWorkerScopes', { extra: listed(extra), missing: listed(missing), host })
   }
   return { workerCli, ...main?.expires_at ? { expiresAt: main.expires_at } : {}, ...own?.expires_at ? { workerExpiresAt: own.expires_at } : {},
     ...main && own ? {} : { tokenUnchecked: true } }

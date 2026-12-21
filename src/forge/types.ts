@@ -26,9 +26,9 @@ export interface ForgeAccount {
   web: string
 }
 /** What setup resolves for a forge: its account, the repository catalog, and the forge-specific details. */
-export type ForgeDeployment = Pick<Deployment, 'account' | 'repository' | 'repos' | 'github' | 'gitlab' | 'gerrit'>
+export type ForgeDeployment = Pick<Deployment, 'account' | 'repository' | 'repos' | 'github' | 'gitlab' | 'gitlabAccounts' | 'gerrit'>
 /** The parts of a deployment a forge's worker environment reads. */
-export type ForgeEnvironmentInput = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'gerrit'>
+export type ForgeEnvironmentInput = Pick<Deployment, 'stateDir' | 'account' | 'github' | 'gitlab' | 'gitlabAccounts' | 'gerrit'>
 /** One worker command shim: its name under the shim directory, and the shell body the shim runs. */
 export interface Shim { name: string; body: string }
 

@@ -109,3 +109,32 @@ export const ticket = (id: string, fields: Partial<Ticket> = {}): Ticket => ({ i
   channels: [], assignments: [{ id: `a-${id}`, state: 'running', createdAt: '2026-09-01T00:00:00Z' }], inputs: [], undelivered: [],
   createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z', origin: { triggerId: `source-${id}`, triggerIds: [] }, ...fields })
 export const execution = (name: string, fields: Partial<Execution> = {}): Execution => ({ name, directory: `/w/${name}`, assignment: '', ...fields })
+
+/**
+ * A `glab api` stand-in for a deployment with several GitLab servers, as {@link glab} is for one server: it accepts
+ * `--hostname` from `hosts`, records the host and the program it was started from, and looks a route up by
+ * `<host> <projectId> <path>`, then `<projectId> <path>`, then `<path>`. A missing list is empty and a missing item is 404.
+ */
+export function glabServers(_commands: Commands, routes: Record<string, Route>, hosts: readonly string[] = ['gitlab.example.com', 'gitlab.legacy.example.com']) {
+  const reads: string[] = [], calls: { host: string; project: number; path: string; flags: string[]; program: string }[] = []
+  const run = vi.spyOn(Commands.prototype, 'run').mockImplementation(async (program, args) => {
+    const [api, hostname, host, resource = '', ...flags] = args
+    if (api !== 'api' || hostname !== '--hostname' || !hosts.includes(host!)) throw new Error(`Unexpected glab call ${args.join(' ')}`)
+    const target = /^projects\/(\d+)(?:\/(.*))?$/.exec(resource)
+    if (!target) throw new Error(`Unexpected GitLab project path ${resource}`)
+    const project = Number(target[1])
+    const path = target[2] ?? ''
+    reads.push(path); calls.push({ host: host!, project, path, flags, program })
+    const bare = path.split('?')[0]!
+    const route = bare
+      ? routes[`${host} ${project} ${bare}`] ?? routes[`${project} ${bare}`] ?? routes[bare]
+      : routes[`${host} ${project}`] ?? routes[`${project}`] ?? routes[bare]
+    const paginated = flags.includes('--paginate')
+    const value: unknown = typeof route === 'function' ? (route as (flags: string[]) => unknown)(flags)
+      : route ?? (paginated || /(notes|discussions|jobs|pipelines|tree)$/.test(bare) ? [] : refused(404, '404 Not Found'))
+    if (value instanceof Error) throw value
+    if (typeof value === 'string') return value
+    return paginated ? (value as unknown[]).map(item => JSON.stringify(item)).join('\n') + '\n' : JSON.stringify(value)
+  })
+  return { reads, calls, run, bare: () => reads.map(path => path.split('?')[0]) }
+}

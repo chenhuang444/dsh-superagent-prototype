@@ -9,7 +9,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, ticketRepoRole, type Ticket } from '../../core/index.ts'
-import { gitlabOf, repoForTicket, type RepoAccount } from '../../deployment.ts'
+import { gitlabForRepo, repoForTicket, type RepoAccount } from '../../deployment.ts'
 import { CliError, type Commands } from '../../infra/commands.ts'
 import { sameName } from '../../infra/text.ts'
 import { ticketBranch } from '../../sources/github-pull.ts'
@@ -126,7 +126,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
   const commandsOf = (signal: AbortSignal, scope: Scope) => ctx.commands.withRepo(scope.repo.id).withSignal(signal)
   /** The marker id of one call: the same call made again names the same id, and finds what it posted. */
   const idOf = (toolName: string, args: unknown): string => key('gitlab-tool', ticketId, toolName, JSON.stringify(args))
-  const page = (scope: Scope, isMr: boolean, iid: number): string => gitlabPage(gitlabOf(ctx.deployment).url, scope.repo.project, isMr, iid)
+  const page = (scope: Scope, isMr: boolean, iid: number): string => gitlabPage(gitlabForRepo(ctx.deployment, scope.repo).url, scope.repo.project, isMr, iid)
   return [
     tool({
       name: 'gitlab_reply',
@@ -144,7 +144,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
         const isMr = args.kind === 'mr'
         const item = itemOf(scope, isMr, args.iid)
         const id = idOf('gitlab_reply', args)
-        const gitlab = gitlabOf(ctx.deployment)
+        const gitlab = gitlabForRepo(ctx.deployment, scope.repo)
         const note = await postNote(commandsOf(signal, scope), gitlab.login, item, args.discussion_id, signedBody(gitlab, id, args.text), markerOf(id))
         return { note_id: note.id, url: `${page(scope, isMr, args.iid)}#note_${note.id}`, reused: note.reused }
       },
@@ -183,7 +183,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
           throw new Error(`An MR of this ticket comes from a branch whose last path segment is ${scope.ticket.execution?.name ?? 'the ticket\'s name'}`)
         }
         const commands = commandsOf(signal, scope)
-        const gitlab = gitlabOf(ctx.deployment)
+        const gitlab = gitlabForRepo(ctx.deployment, scope.repo)
         const open = await commands.gitlab(z.array(MrSchema),
           `merge_requests?state=opened&source_branch=${encodeURIComponent(args.source_branch)}&per_page=100`)
         const existing = open.find(item => sameName(item.author?.username ?? '', gitlab.login) && item.source_project_id === scope.repo.projectId)
@@ -215,7 +215,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
         writable(scope, 'updates no merge requests')
         const item = followedMr(scope, args.iid)
         const commands = commandsOf(signal, scope)
-        const gitlab = gitlabOf(ctx.deployment)
+        const gitlab = gitlabForRepo(ctx.deployment, scope.repo)
         const flags: string[] = []
         const field = (name: string, value: string) => { flags.push('-f', `${name}=${value}`) }
         if (args.title !== undefined || args.draft !== undefined) {
@@ -254,7 +254,7 @@ export function gitlabTools(ctx: SourceContext, ticketId: string): Tool[] {
         if (!scope.own.has(args.iid)) refuse(scope, `!${args.iid} is not an MR this ticket opened`)
         const item = `merge_requests/${args.iid}`
         const commands = commandsOf(signal, scope)
-        const gitlab = gitlabOf(ctx.deployment)
+        const gitlab = gitlabForRepo(ctx.deployment, scope.repo)
         const id = idOf('gitlab_mr_close', args)
         const note = await postNote(commands, gitlab.login, item, undefined, signedBody(gitlab, id, args.note), markerOf(id))
         const closed = await commands.gitlab(MrSchema, item, '-X', 'PUT', '-f', 'state_event=close')

@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Config, machineOf, resolveGitlab, setupFields, type Probe } from '../src/deployment.ts'
+import { accountOfRepo, Config, gitlabForRepo, gitlabOf, machineOf, resolveGitlab, setupFields, type Probe } from '../src/deployment.ts'
 
 let dir: string
 let path: string
@@ -56,7 +56,7 @@ describe('GitLab setup', () => {
     // Without companion repositories the catalog holds the primary repository alone, named by its canonical path.
     expect(deployment.repos).toEqual([{ id: 'main', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/widgets', projectId: 42,
       defaultBranch: 'main', web: 'https://gitlab.example.com' }])
-    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos'], feishu: ['cli'],
+    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos', 'servers', 'extraRepos'], feishu: ['cli'],
       meego: ['cli', 'profile'] })
   })
   it('keeps the port in the host glab is asked for, and uses the project\'s canonical path and a subgroup', async () => {
@@ -270,5 +270,114 @@ describe('GitLab setup', () => {
       expect(deployment.gitlab).toMatchObject({ identity: 'dedicated', trigger: 'agent' })
       expect(deployment.gitlab).not.toHaveProperty('workerCli')
     })
+  })
+})
+
+
+describe('additional GitLab servers', () => {
+  const OLD_URL = 'https://gitlab.legacy.example.com'
+  const OLD_HOST = 'gitlab.legacy.example.com'
+  const OLD_USER = { id: 9, username: 'legacy-bot', email: 'legacy-bot@legacy.example.com', commit_email: 'legacy-bot@legacy.example.com', public_email: null }
+  const OLD_PROJECT = { id: 101, path_with_namespace: 'legacy/app', default_branch: 'main',
+    permissions: { project_access: { access_level: 30 }, group_access: null } }
+  const OLD_WEB = { id: 102, path_with_namespace: 'legacy/web', default_branch: 'main',
+    permissions: { project_access: { access_level: 30 }, group_access: null } }
+  const WEB = { id: 43, path_with_namespace: 'acme/web', default_branch: 'main',
+    permissions: { project_access: { access_level: 30 }, group_access: null } }
+  const server = (overrides: Record<string, unknown> = {}) => ({ id: 'legacy', url: OLD_URL, project: 'legacy/app', cli: 'glab', ...overrides })
+  const withServers = (extra: Record<string, unknown> = {}) => ({ ...config, repos: [{ id: 'web', project: 'acme/web' }],
+    servers: [server()], extraRepos: [{ id: 'legacy-web', connection: 'legacy', project: 'legacy/web', description: 'Legacy frontend' }], ...extra })
+  const twoAnswers = (overrides: Record<string, unknown> = {}) => ({ ...answers(),
+    'gitlab.example.com projects/acme%2Fweb': WEB, 'gitlab.example.com personal_access_tokens/self': { scopes: ['api'], expires_at: '2027-02-01' },
+    [`${OLD_HOST} user`]: OLD_USER, [`${OLD_HOST} projects/legacy%2Fapp`]: OLD_PROJECT, [`${OLD_HOST} projects/legacy%2Fweb`]: OLD_WEB,
+    [`${OLD_HOST} personal_access_tokens/self`]: { scopes: ['api'], expires_at: null }, ...overrides })
+  const fakeTwo = (values: Record<string, unknown> = twoAnswers(), calls: string[][] = []): Probe => async argv => {
+    calls.push(argv)
+    const [program, api, flag, host, endpoint, ...rest] = argv
+    if ((program !== cli && program !== workerCli) || api !== 'api' || flag !== '--hostname' || rest.length) throw new Error(`unexpected ${argv.join(' ')}`)
+    const answer = values[`${program === workerCli ? 'worker ' : ''}${host} ${endpoint}`]
+    if (answer === undefined) throw new Error('glab: 404 Not Found (HTTP 404)')
+    return typeof answer === 'string' ? answer : JSON.stringify(answer)
+  }
+  it('resolves additional servers with their own account, projects, glab and web address, after the primary server', async () => {
+    const calls: string[][] = []
+    const deployment = await resolveGitlab(machine(), withServers(), fakeTwo(twoAnswers(), calls), path)
+    expect(calls.map(argv => argv[4])).toEqual(['user', 'projects/acme%2Fwidgets', 'projects/acme%2Fweb', 'personal_access_tokens/self',
+      'user', 'projects/legacy%2Fapp', 'projects/legacy%2Fweb', 'personal_access_tokens/self'])
+    expect(deployment).toMatchObject({ forge: 'gitlab', repository: 'acme/widgets', forges: ['gitlab'],
+      account: { kind: 'gitlab', login: 'agent-bot', repository: 'acme/widgets', web: 'https://gitlab.example.com' },
+      gitlab: { login: 'agent-bot', projectId: 42 },
+      gitlabAccounts: { legacy: { cli, url: OLD_URL, host: OLD_HOST, login: 'legacy-bot', id: 9, email: 'legacy-bot@legacy.example.com',
+        projectId: 101, identity: 'dedicated', trigger: 'agent', accessLevel: 30 } } })
+    expect(deployment.connections).toEqual([
+      { id: 'gitlab', forge: 'gitlab', source: 'gitlab', web: 'https://gitlab.example.com',
+        account: { kind: 'gitlab', login: 'agent-bot', email: 'agent-bot@users.example.com', repository: 'acme/widgets', web: 'https://gitlab.example.com' } },
+      { id: 'legacy', forge: 'gitlab', source: 'gitlab', web: OLD_URL,
+        account: { kind: 'gitlab', login: 'legacy-bot', email: 'legacy-bot@legacy.example.com', repository: 'legacy/app', web: OLD_URL } },
+    ])
+    expect(deployment.repos).toEqual([
+      { id: 'main', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/widgets', projectId: 42, defaultBranch: 'main', web: 'https://gitlab.example.com' },
+      { id: 'web', forge: 'gitlab', source: 'gitlab', connection: 'gitlab', project: 'acme/web', projectId: 43, defaultBranch: 'main', web: 'https://gitlab.example.com' },
+      { id: 'legacy', forge: 'gitlab', source: 'gitlab', connection: 'legacy', project: 'legacy/app', projectId: 101, defaultBranch: 'main', web: OLD_URL },
+      { id: 'legacy-web', forge: 'gitlab', source: 'gitlab', connection: 'legacy', project: 'legacy/web', projectId: 102, defaultBranch: 'main', web: OLD_URL,
+        description: 'Legacy frontend' },
+    ])
+    // Every repository resolves to its own server's account, while a bare gitlabOf still names the primary account.
+    expect(gitlabOf(deployment, 'legacy')).toEqual(deployment.gitlabAccounts!.legacy)
+    expect(gitlabOf(deployment)).toBe(deployment.gitlab)
+    expect(gitlabForRepo(deployment, deployment.repos[2]!)).toEqual(deployment.gitlabAccounts!.legacy)
+    expect(accountOfRepo(deployment, deployment.repos[2]!)).toMatchObject({ kind: 'gitlab', login: 'legacy-bot', email: 'legacy-bot@legacy.example.com',
+      repository: 'legacy/app', web: OLD_URL })
+    expect(accountOfRepo(deployment, deployment.repos[0]!)).toMatchObject({ login: 'agent-bot', repository: 'acme/widgets' })
+  })
+  it('allows the same project path on different servers, which are different projects', async () => {
+    const deployment = await resolveGitlab(machine(), withServers({ servers: [server({ project: 'acme/widgets' })], extraRepos: [] }),
+      fakeTwo(twoAnswers({ [`${OLD_HOST} projects/acme%2Fwidgets`]: { ...OLD_PROJECT, path_with_namespace: 'acme/widgets' } })), path)
+    expect(deployment.repos.map(repo => [repo.id, repo.project, repo.web])).toEqual([
+      ['main', 'acme/widgets', 'https://gitlab.example.com'], ['web', 'acme/web', 'https://gitlab.example.com'],
+      ['legacy', 'acme/widgets', OLD_URL]])
+  })
+  it('checks each additional server\'s identity, worker glab and trigger separately', async () => {
+    const personal = server({ identity: 'personal', workerCli: 'glab-worker', trigger: 'legacybot' })
+    const calls: string[][] = []
+    const values = twoAnswers({ [`${OLD_HOST} personal_access_tokens/self`]: { scopes: ['api'], expires_at: '2027-03-01' },
+      [`worker ${OLD_HOST} user`]: OLD_USER, [`worker ${OLD_HOST} personal_access_tokens/self`]: { scopes: ['read_api', 'write_repository'], expires_at: '2027-01-02' } })
+    const deployment = await resolveGitlab(machine(), withServers({ servers: [personal], extraRepos: [] }), fakeTwo(values, calls), path)
+    expect(deployment.gitlabAccounts!.legacy).toMatchObject({ identity: 'personal', trigger: 'legacybot', workerCli,
+      expiresAt: '2027-03-01', workerExpiresAt: '2027-01-02' })
+    expect(deployment.gitlab).toMatchObject({ identity: 'dedicated' })
+    expect(calls.map(argv => `${argv[0] === workerCli ? 'worker' : 'agent'} ${argv[3]} ${argv[4]}`)).toEqual([
+      'agent gitlab.example.com user', 'agent gitlab.example.com projects/acme%2Fwidgets', 'agent gitlab.example.com projects/acme%2Fweb',
+      'agent gitlab.example.com personal_access_tokens/self', 'agent gitlab.legacy.example.com user',
+      'agent gitlab.legacy.example.com projects/legacy%2Fapp', 'worker gitlab.legacy.example.com user',
+      'agent gitlab.legacy.example.com personal_access_tokens/self', 'worker gitlab.legacy.example.com personal_access_tokens/self'])
+  })
+  it('refuses bad server ids, hosts, connections and repository ids before polling', async () => {
+    const bad = (configValue: Record<string, unknown>, code: string, values: Record<string, unknown> = {}) =>
+      expect(resolveGitlab(machine(), configValue, fakeTwo(), path)).rejects.toMatchObject({ place: 'gitlab', code, values: expect.objectContaining(values) })
+    const withBase = (servers: unknown[], extraRepos: unknown[] = []) => ({ ...config, servers, extraRepos })
+    await bad(withBase([server({ id: 'main' })]), 'gitlabServerReservedId', { server: 'main', reserved: 'main, ci, issues, merge_requests, commits, gitlab' })
+    await bad(withBase([server({ id: 'gitlab' })]), 'gitlabServerReservedId', { server: 'gitlab' })
+    await bad(withBase([server(), server({ url: 'https://gitlab.other.example.com' })]), 'gitlabServerDuplicateId', { server: 'legacy' })
+    await bad(withBase([server(), server({ id: 'legacy-2' })]), 'gitlabServerDuplicateHost', { host: OLD_HOST, server: 'legacy-2' })
+    await bad(withServers({ extraRepos: [{ id: 'legacy-web', connection: 'unknown', project: 'legacy/web' }] }), 'gitlabRepoUnknownConnection',
+      { repo: 'legacy-web', connection: 'unknown', servers: 'legacy' })
+    await bad(withServers({ repos: [{ id: 'legacy', project: 'acme/web' }] }), 'gitlabRepoDuplicateId', { repo: 'legacy' })
+    await bad(withServers({ repos: [], extraRepos: [{ id: 'legacy', connection: 'legacy', project: 'legacy/web' }] }), 'gitlabRepoDuplicateId', { repo: 'legacy' })
+    await bad(withServers({ extraRepos: [{ id: 'web', connection: 'legacy', project: 'legacy/web' }] }), 'gitlabRepoDuplicateId', { repo: 'web' })
+  })
+  it('names an additional server\'s missing settings and unreadable project', async () => {
+    const bad = (configValue: Record<string, unknown>, expected: { code: string; values: Record<string, unknown> }) =>
+      expect(resolveGitlab(machine(), configValue, fakeTwo(), path)).rejects.toMatchObject({ place: 'gitlab', code: expected.code,
+        values: expect.objectContaining(expected.values) })
+    await bad(withServers({ servers: [server({ url: '' })] }), { code: 'gitlabServerUrlUnset', values: { server: 'legacy' } })
+    await bad(withServers({ servers: [server({ project: '' })] }), { code: 'gitlabServerProjectUnset', values: { server: 'legacy' } })
+    await bad(withServers({ servers: [server({ cli: '' })] }), { code: 'gitlabServerCliUnset', values: { server: 'legacy' } })
+    await bad(withServers({ servers: [server({ cli: 'missing-glab' })] }), { code: 'gitlabServerCliMissing', values: { server: 'legacy' } })
+    await bad(withServers({ servers: [server()], extraRepos: [{ id: 'legacy-web', connection: 'legacy', project: 'legacy/app' }] }),
+      { code: 'gitlabRepoDuplicateProject', values: { project: 'legacy/app', repo: 'legacy-web', host: OLD_HOST, server: 'legacy' } })
+    const readOnly = twoAnswers({ [`${OLD_HOST} projects/legacy%2Fapp`]: { ...OLD_PROJECT, permissions: { project_access: { access_level: 20 }, group_access: null } } })
+    await expect(resolveGitlab(machine(), withServers({ servers: [server()], extraRepos: [] }), fakeTwo(readOnly), path)).rejects.toMatchObject({
+      place: 'gitlab', code: 'gitlabProjectReadOnly', values: expect.objectContaining({ account: 'legacy-bot', project: 'legacy/app', host: OLD_HOST, server: 'legacy' }) })
   })
 })

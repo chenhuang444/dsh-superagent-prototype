@@ -4,7 +4,7 @@ import type { OutboundMessage } from '../core/index.ts'
 import { CliError, type Commands } from '../infra/commands.ts'
 import { sameName } from '../infra/text.ts'
 import { markerOf, signedBody } from './gitlab-identity.ts'
-import { gitlabOf } from '../deployment.ts'
+import { gitlabForRepo } from '../deployment.ts'
 import type { SourceContext } from './host.ts'
 import type { ChannelLink, ChannelLinks } from './kind.ts'
 import { gitlabPage } from './gitlab-trigger.ts'
@@ -97,7 +97,7 @@ export async function sendGitlab(host: Pick<SourceContext, 'commands'>, message:
   const { kind, iid, discussion, repo } = message.channel.address
   if ((kind !== 'issue' && kind !== 'mr') || !/^[1-9]\d*$/.test(iid ?? '')) throw new Error('Missing GitLab reply target')
   const commands = host.commands.withRepo(repo || 'main')
-  const gitlab = gitlabOf(commands.deployment)
+  const gitlab = gitlabForRepo(commands.deployment, commands.repo)
   const { login } = gitlab
   const item = `${kind === 'mr' ? 'merge_requests' : 'issues'}/${iid}`
   const path = reactionPath(message.channel.address)
@@ -136,7 +136,8 @@ export function gitlabLink(address: Record<string, string>, links: ChannelLinks)
   const project = address.project || links.repository
   const name = `${isMr ? '!' : '#'}${address.iid ?? ''}`
   const labelName = repo ? `${repo}${name}` : name
-  const page = links.gitlab?.url && project && iid ? gitlabPage(links.gitlab.url, project, isMr, iid) : ''
+  const server = links.gitlab?.repos?.[repo ?? 'main'] ?? links.gitlab?.url
+  const page = server && project && iid ? gitlabPage(server, project, isMr, iid) : ''
   return { url: address.url ?? page,
     label: address.discussion ? { zh: `GitLab ${labelName} 的讨论`, en: `Discussion on GitLab ${labelName}` } : { zh: `GitLab ${labelName}`, en: `GitLab ${labelName}` } }
 }

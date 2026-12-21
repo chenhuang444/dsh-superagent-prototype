@@ -75,13 +75,21 @@ describe('setup fields', () => {
     const feishu = settings({ github: { repository: 'acme/widgets', cli: 'gh' }, gitlab: { url: 'https://gitlab.example.com', project: 'acme/widgets' }, feishu: { cli: 'lark2' } })
     expect([setupChanged(before, github, 'github'), setupChanged(before, gitlab, 'github'), setupChanged(before, feishu, 'github')]).toEqual([true, false, true])
     expect([setupChanged(before, github, 'gitlab'), setupChanged(before, gitlab, 'gitlab'), setupChanged(before, feishu, 'gitlab')]).toEqual([false, true, true])
-    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos'], feishu: ['cli'],
+    expect(setupFields('gitlab')).toEqual({ gitlab: ['url', 'project', 'cli', 'identity', 'workerCli', 'trigger', 'repos', 'servers', 'extraRepos'], feishu: ['cli'],
       meego: ['cli', 'profile'] })
     expect(SETUP_FIELDS).toEqual({ github: ['repository', 'cli'], feishu: ['cli'], meego: ['cli', 'profile'] })
     // Companion repositories are a setup-read field too: changing them restarts dsh-superagent.
     const companions = settings({ github: { repository: 'acme/widgets', cli: 'gh' }, gitlab: { url: 'https://gitlab.example.com', project: 'acme/widgets',
       repos: [{ id: 'web', project: 'acme/web' }] }, feishu: { cli: 'lark' } })
     expect([setupChanged(before, companions, 'gitlab'), setupChanged(before, companions, 'github')]).toEqual([true, false])
+    // Additional GitLab servers and their repositories are setup-read too.
+    const servers = settings({ github: { repository: 'acme/widgets', cli: 'gh' }, gitlab: { url: 'https://gitlab.example.com', project: 'acme/widgets',
+      servers: [{ id: 'legacy', url: 'https://gitlab.legacy.example.com', project: 'legacy/app', cli: 'glab-legacy' }] }, feishu: { cli: 'lark' } })
+    expect([setupChanged(before, servers, 'gitlab'), setupChanged(before, servers, 'github')]).toEqual([true, false])
+    const extraRepos = settings({ github: { repository: 'acme/widgets', cli: 'gh' }, gitlab: { url: 'https://gitlab.example.com', project: 'acme/widgets',
+      servers: [{ id: 'legacy', url: 'https://gitlab.legacy.example.com', project: 'legacy/app', cli: 'glab-legacy' }],
+      extraRepos: [{ id: 'legacy-web', connection: 'legacy', project: 'legacy/web' }] }, feishu: { cli: 'lark' } })
+    expect([setupChanged(before, extraRepos, 'gitlab'), setupChanged(before, extraRepos, 'github')]).toEqual([true, false])
   })
 })
 

@@ -237,8 +237,10 @@ export class Runtime extends Service implements SourceHost {
   get meegoProblem(): SetupProblem | undefined { return this.setup.meegoProblem }
   links(): LinkTarget {
     const resolved = this.setup.configured() ? this.setup.deployment : undefined
+    // Each GitLab repository's own server address, so a chat card or notice for a repository of an additional server links there.
+    const gitlabRepos = resolved ? Object.fromEntries(resolved.repos.filter(repo => repo.forge === 'gitlab').map(repo => [repo.id, repo.web])) : {}
     const links = resolved ? { repository: resolved.repository, ...(resolved.feishu ? { feishu: resolved.feishu } : {}),
-      ...(resolved.gitlab ? { gitlab: { url: resolved.gitlab.url } } : {}),
+      ...(resolved.gitlab ? { gitlab: { url: resolved.gitlab.url, repos: gitlabRepos } } : {}),
       ...(resolved.gerrit ? { gerrit: { url: resolved.gerrit.url } } : {}) } : {}
     return channel => this.sources.link(channel, links)
   }
