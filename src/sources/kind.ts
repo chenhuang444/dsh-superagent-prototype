@@ -44,8 +44,8 @@ export interface EnvironmentInput<C> {
   trigger?: Trigger
   /** The repository of the ticket whose environment is computed; absent for a deployment-wide environment (the primary). */
   repo?: RepoAccount
-  /** The ticket whose environment is computed: its repository and role, and its group when it belongs to one. */
-  ticket?: { repoId?: string; role?: RepoRole; groupId?: string; name?: string; groupName?: string }
+  /** The ticket whose environment is computed: its repository and role, its group when it belongs to one, and its explicit target branch. */
+  ticket?: { repoId?: string; role?: RepoRole; groupId?: string; name?: string; groupName?: string; targetBranch?: string }
 }
 export interface AdmissionRowView { id: string; label: Localized | string; note: Localized; cells: { listedUnaddressed: boolean; unlistedAddressed: boolean; unlistedUnaddressed: boolean } }
 /** Policy extension for a source kind, defining allowed senders, admission table rows, and optional external roster sync. */

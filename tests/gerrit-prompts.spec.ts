@@ -107,8 +107,8 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
   for (const name of ['DSH_SUPERAGENT_GERRIT_URL', 'DSH_SUPERAGENT_GERRIT_PROJECT', 'DSH_SUPERAGENT_GERRIT_ACCOUNT',
     'DSH_SUPERAGENT_GERRIT_IDENTITY', 'DSH_SUPERAGENT_GERRIT_TRIGGER', 'DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL',
     'DSH_SUPERAGENT_GERRIT_CHANGE', 'DSH_SUPERAGENT_GERRIT_CHANGE_URL', 'DSH_SUPERAGENT_GERRIT_TOPIC',
-    'DSH_SUPERAGENT_GERRIT_MIRROR', 'DSH_SUPERAGENT_REPO_ID', 'DSH_SUPERAGENT_REPO_PROJECT', 'DSH_SUPERAGENT_REPO_ROLE',
-    'DSH_SUPERAGENT_GROUP_NAME', 'DSH_SUPERAGENT_GROUP_DIR']) expect(cli, name).toContain(name)
+    'DSH_SUPERAGENT_GERRIT_TARGET_BRANCH', 'DSH_SUPERAGENT_GERRIT_MIRROR', 'DSH_SUPERAGENT_REPO_ID', 'DSH_SUPERAGENT_REPO_PROJECT',
+    'DSH_SUPERAGENT_REPO_ROLE', 'DSH_SUPERAGENT_GROUP_NAME', 'DSH_SUPERAGENT_GROUP_DIR']) expect(cli, name).toContain(name)
 
   // One change per ticket and repository; the host adds Change-Id and topic, and uploads on the ticket branch.
   expect(worker).toContain('Commit on the ticket branch prepare created for you')
@@ -166,6 +166,90 @@ it('tells Gerrit Sessions the host-mediated change workflow and the actions a wo
   expect(work).toContain("read the change summary's `labels`")
   expect(communication).toContain("read the summary's `labels`, messages and comments")
   expect(subscriptions).toContain("the change summary's `labels` lists the current votes")
+})
+
+it('tells Gerrit Sessions the ticket target branch, how to rebase when it moves, and how routing names one', () => {
+  const worker = text('worker'), work = text('work'), cli = text('cli'), admission = text('admission'), dispatch = text('dispatch')
+  const skill = SKILL_BODY
+
+  // cli names the ticket's target branch among the Gerrit environment variables and explains where the host gets it.
+  expect(cli).toContain('$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(cli).toContain("the branch this ticket's change targets")
+  expect(cli).toContain("the requester's explicitly named target branch")
+  expect(cli).toContain("repository's configured target branch")
+  expect(cli).toContain('default branch')
+  expect(cli).toContain('gerrit_upload uploads the commit there')
+
+  // Worker, work rules and skill name the variable, base the commit on the target branch and never choose or push to one.
+  for (const [name, content] of [['worker', worker], ['work', work], ['skill', skill]] as const) {
+    expect(content, name).toContain('$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+    expect(content, name).toContain("the requester's explicitly named target branch")
+    expect(content, name).toContain("repository's configured target branch")
+    expect(content, name).toContain('default branch')
+    expect(content, name).toContain('never choose or switch the target branch yourself')
+    expect(content, name).toContain('report blocked')
+    expect(content, name).toContain('people submit them in any order')
+    expect(content, name).toContain('Gerrit rebases a submission when it does not conflict')
+    expect(content, name).toContain('target_moved: true')
+    expect(content, name).toContain('local mirror')
+    expect(content, name).toContain('git fetch origin $DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+    expect(content, name).toContain('origin/$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+    expect(content, name).toContain('another change may have landed')
+    expect(content, name).toContain('new patchset before reporting ready')
+  }
+  // The worker rules spell out the base/target and the fetch-rebase-re-upload steps in dedicated paragraphs.
+  const workerTarget = paragraph(worker, 'The target branch is $DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(workerTarget).toContain('The target branch is $DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(workerTarget).toContain('one commit is expected on top of it')
+  expect(workerTarget).toContain('gerrit_upload uploads there rather than always to the default branch')
+  expect(workerTarget).toContain('base your commit on it')
+  expect(workerTarget).toContain('never choose or switch the target branch yourself')
+  expect(workerTarget).toContain('report blocked')
+  const workerRebase = paragraph(worker, 'Several changes may target the same branch')
+  expect(workerRebase).toContain('people submit them in any order')
+  expect(workerRebase).toContain('Gerrit rebases a submission when it does not conflict')
+  expect(workerRebase).toContain('If another change may have landed')
+  expect(workerRebase).toContain('git fetch origin $DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(workerRebase).toContain('origin/$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(workerRebase).toContain('target_moved: true')
+  expect(workerRebase).toContain('local mirror')
+  expect(workerRebase).toContain('keeping its Change-Id')
+  expect(workerRebase).toContain('gerrit_upload again for a new patchset before reporting ready')
+  // The skill states the same base/target and rebase workflow.
+  const skillTarget = paragraph(skill, "The ticket's change targets `$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH`")
+  expect(skillTarget).toContain('one commit is expected on top of it')
+  expect(skillTarget).toContain('`gerrit_upload` uploads there rather than always to the default branch')
+  expect(skillTarget).toContain('never choose or switch the target branch yourself')
+  expect(skillTarget).toContain('report blocked')
+  expect(skillTarget).toContain('target_moved: true')
+  expect(skillTarget).toContain('local mirror')
+  expect(skillTarget).toContain('git fetch origin $DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(skillTarget).toContain('origin/$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
+  expect(skillTarget).toContain('keeping its Change-Id')
+  expect(skillTarget).toContain('new patchset before reporting ready')
+  // work.md carries the same target-branch guard and rebase/re-upload steps in its work rules.
+  expect(work).toContain("Base the commit on the ticket's target branch ($DSH_SUPERAGENT_GERRIT_TARGET_BRANCH)")
+  expect(work).toContain('report blocked if the requirement conflicts with it')
+  expect(work).toContain('keeping the Change-Id')
+  expect(work).toContain('gerrit_upload again for a new patchset before reporting ready')
+
+  // Main Session routing passes target_branch for Gerrit only, when the requester explicitly named it, and it applies to the whole accept.
+  for (const [name, content] of [['admission', admission], ['dispatch', dispatch]] as const) {
+    expect(content, name).toContain('For a Gerrit accept')
+    expect(content, name).toContain('target_branch')
+    expect(content, name).toContain('explicitly named the branch the change must target')
+    expect(content, name).toContain('“submit to feat/i18n” or “base it on feat/i18n”')
+    expect(content, name).toContain('omit it otherwise')
+    expect(content, name).toContain("repository's configured target branch")
+    expect(content, name).toContain('default branch')
+    expect(content, name).toContain('every repository of the accept')
+  }
+  const admissionTarget = paragraph(admission, 'For a Gerrit accept, pass `target_branch`')
+  expect(admissionTarget).toContain('omit it otherwise (including for an answer-only accept)')
+  expect(admissionTarget).toContain('Never choose a target branch from context or preference')
+  const dispatchTarget = paragraph(dispatch, 'For a Gerrit accept, an accept item may also carry `target_branch`')
+  expect(dispatchTarget).toContain('omit it otherwise')
+  expect(dispatchTarget).toContain('Never choose a target branch from context or preference')
 })
 
 it('tells personal and dedicated Gerrit Sessions who addresses them and who signs their comments', () => {
@@ -339,6 +423,7 @@ it.skipIf(!GERRIT_REGISTERED)('gives a Gerrit deployment built-in parts, prompts
   for (const [name, content] of Object.entries({ ...prompts, gerrit: skill })) expect(gerritWord(content), name).toBeUndefined()
   expect(prompts.worker).toContain('gerrit_upload')
   expect(prompts.worker).toContain('$DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL')
+  expect(prompts.worker).toContain('$DSH_SUPERAGENT_GERRIT_TARGET_BRANCH')
   expect(prompts.worker).toContain('$DSH_SUPERAGENT_GERRIT_MIRROR')
   expect(prompts.worker).toContain('[superagent]')
   expect(prompts.orchestrator).toContain('Never vote, Submit, abandon or restore a change')

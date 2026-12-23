@@ -428,6 +428,11 @@ describe('assessment outcomes', () => {
     expect(assessmentOutcome({ ...accept(auto), executor_tier: 'ui' }, auto, 'inferred')).toMatchObject({ kind: 'accept', tier: 'ui' })
     expect(assessmentOutcome({ ...accept(settings('observe')), executor_tier: 'ui' }, settings('observe'), 'inferred'))
       .toMatchObject({ audit: { proposal: { executor_tier: 'ui' } } })
+    // A Gerrit target branch named by the requester is kept on the accept (trimmed), and in the observe-mode proposal.
+    expect(assessmentOutcome({ ...accept(auto), target_branch: ' feat/i18n ' }, auto, 'inferred')).toMatchObject({ kind: 'accept', targetBranch: 'feat/i18n' })
+    expect(assessmentOutcome(accept(auto), auto, 'inferred')).not.toHaveProperty('targetBranch')
+    expect(assessmentOutcome({ ...accept(settings('observe')), target_branch: 'feat/i18n' }, settings('observe'), 'inferred'))
+      .toMatchObject({ kind: 'ignore', audit: { proposal: { target_branch: 'feat/i18n' } } })
     expect(assessmentOutcome(accept(settings('observe')), settings('observe'), 'inferred'))
       .toMatchObject({ kind: 'ignore', reason: { code: 'observed', values: { text: 'asked' } }, audit: { would_accept: true } })
     expect(assessmentOutcome(accept(auto, false), auto, 'inferred')).toMatchObject({ kind: 'ignore', reason: { code: 'noRuleMatched' } })

@@ -37,6 +37,8 @@ export interface Assessment {
   executor_tier?: string
   /** The repositories the accepted work spans, already resolved and validated by the host; more than one creates a requirement group. */
   repos?: RepoTarget[]
+  /** For a Gerrit repository, the branch the requester explicitly named for the change; omitted uses the repository's target or default branch. */
+  target_branch?: string
 }
 /**
  * Validate an assessment against the enabled rules that apply to `source` and convert it into an engine `AssessmentOutcome`.
@@ -68,12 +70,15 @@ export function assessmentOutcome(assessment: Assessment, settings: Pick<Setting
   if (answer && !name) throw new Error('Accepted work requires a short English worktree_name')
   const only = answer ? { answer: true as const } : {}
   const repos = assessment.repos?.length ? { repos: assessment.repos } : {}
+  const targetBranch = assessment.target_branch?.trim()
+  const target = targetBranch ? { target_branch: targetBranch } : {}
   if (strength === 'inferred' && settings.eval.mode !== 'auto') {
-    const proposal = { title, scope, worktree_name: name, ...tier ? { executor_tier: tier } : {}, ...repos, ...only }
+    const proposal = { title, scope, worktree_name: name, ...tier ? { executor_tier: tier } : {}, ...repos, ...target, ...only }
     return { kind: 'ignore', audit: { ...audit, would_accept: true, proposal }, reason: { code: 'observed', values: { text: assessment.reason } } }
   }
   return { kind: 'accept', title, scope, reason: assessment.reason, ...(assessment.acknowledgement ? { acknowledgement: assessment.acknowledgement } : {}),
-    rules: matches.map(match => match.rule_id), audit, ...(name ? { name } : {}), ...(tier ? { tier } : {}), ...repos, ...only }
+    rules: matches.map(match => match.rule_id), audit, ...(name ? { name } : {}), ...(tier ? { tier } : {}), ...repos,
+    ...(targetBranch ? { targetBranch } : {}), ...only }
 }
 /** The rules new settings start with, all enabled; the panel offers them to add or reset in existing settings. */
 export const DEFAULT_RULES: Rule[] = [

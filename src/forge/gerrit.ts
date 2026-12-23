@@ -86,11 +86,12 @@ function checkCompanionIds(repos: readonly GerritRepoConfig[]): void {
   }
 }
 
-/** A catalog entry for a resolved Gerrit project, keeping only non-empty description and command overrides. */
+/** A catalog entry for a resolved Gerrit project, keeping only non-empty description, target branch and command overrides. */
 function gerritRepo(id: string, project: string, defaultBranch: string, url: string, extra: GerritRepoConfig = { id, project }): RepoAccount {
-  const description = extra.description?.trim(), prepare = extra.prepare, cleanup = extra.cleanup
+  const description = extra.description?.trim(), prepare = extra.prepare, cleanup = extra.cleanup, targetBranch = extra.targetBranch?.trim()
   return { id, forge: 'gerrit', source: 'gerrit', connection: 'gerrit', project, defaultBranch, web: url,
-    ...description ? { description } : {}, ...prepare?.trim() ? { prepare } : {}, ...cleanup?.trim() ? { cleanup } : {} }
+    ...targetBranch ? { targetBranch } : {}, ...description ? { description } : {}, ...prepare?.trim() ? { prepare } : {},
+    ...cleanup?.trim() ? { cleanup } : {} }
 }
 
 /**
@@ -103,7 +104,7 @@ function gerritRepo(id: string, project: string, defaultBranch: string, url: str
  */
 export async function resolveGerrit(machine: Machine, config: unknown, _probe?: Probe, _path?: string, primary = true): Promise<Deployment> {
   const accounts = GerritAccountsSchema.parse(config ?? {})
-  const { url, project, credential, ca, identity, trigger, repos: companions } = accounts
+  const { url, project, credential, ca, identity, trigger, targetBranch, repos: companions } = accounts
   if (!url) throw new SetupError('gerritUrlUnset')
   if (!project) throw new SetupError('gerritProjectUnset')
   if (!credential) throw new SetupError('gerritCredentialUnset')
@@ -239,7 +240,8 @@ export async function resolveGerrit(machine: Machine, config: unknown, _probe?: 
   const resolved: GerritAccount = { url, host, web: url, project: canonical, login, accountId, email, emails, identity, trigger,
     credentialFile: credential, ...ca ? { caFile: ca } : {}, serviceUser }
   const account: ForgeAccount = { kind: 'gerrit', login, email, repository: canonical, web: url }
-  const repos = [gerritRepo(primaryId, canonical, primaryBranch, url), ...extras]
+  const repos = [gerritRepo(primaryId, canonical, primaryBranch, url,
+    { id: primaryId, project: canonical, ...targetBranch ? { targetBranch } : {} }), ...extras]
   return { ...machine, repository: canonical, repos, gerrit: resolved, account, forges: ['gerrit'],
     connections: [{ id: 'gerrit', forge: 'gerrit', source: 'gerrit', account, web: url }] }
 }
@@ -247,7 +249,7 @@ export async function resolveGerrit(machine: Machine, config: unknown, _probe?: 
 export const gerritForge: Forge = {
   kind: 'gerrit',
   source: 'gerrit',
-  setupFields: ['url', 'project', 'credential', 'ca', 'identity', 'trigger', 'repos'] satisfies (keyof typeof GerritAccountsSchema.shape)[],
+  setupFields: ['url', 'project', 'credential', 'ca', 'identity', 'trigger', 'targetBranch', 'repos'] satisfies (keyof typeof GerritAccountsSchema.shape)[],
   resolve: (machine, config, probe, path, primary) => resolveGerrit(machine, config, probe, path, primary),
   environment: gerritEnvironment,
   review: gerritReview as ForgeReview<never>,

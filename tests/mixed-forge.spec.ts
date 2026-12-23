@@ -75,6 +75,11 @@ it('offers the whole repository catalog with only `main` primary, and binds a Ge
   expect(payload.source_repo).toBe('gerrit')
   expect(payload.repositories!.map(repo => [repo.id, repo.forge, repo.primary])).toEqual([
     ['main', 'gitlab', true], ['web', 'gitlab', false], ['gerrit', 'gerrit', false], ['proto', 'gerrit', false]])
+  expect(payload.repositories!.find(repo => repo.id === 'gerrit')).not.toHaveProperty('target_branch')
+  // A configured Gerrit target branch is part of the catalog; repositories without one omit it.
+  const targeted = repositoriesPayload(MIXED.repos.map(repo => repo.id === 'gerrit' ? { ...repo, targetBranch: 'feat/i18n' } : repo), 'gerrit')
+  expect(targeted.repositories!.find(repo => repo.id === 'gerrit')).toMatchObject({ target_branch: 'feat/i18n' })
+  expect(targeted.repositories!.find(repo => repo.id === 'proto')).not.toHaveProperty('target_branch')
   // Without a declared repository, a Gerrit trigger's accept becomes a change ticket in the Gerrit repository, not `main`.
   expect(resolveRepos(MIXED, undefined, sourceRepoOf(trigger))).toEqual([{ id: 'gerrit', role: 'change' }])
   expect(resolveRepos(MIXED, [{ repo_id: 'main', role: 'context' }, { repo_id: 'gerrit', role: 'change' }], sourceRepoOf(trigger)))

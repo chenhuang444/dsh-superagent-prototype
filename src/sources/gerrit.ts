@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { ticketRepoRole, type Trigger } from '../core/index.ts'
 import { GerritAccountsSchema, gerritOf, primaryRepo, repoOf, type Deployment, type RepoAccount } from '../deployment.ts'
-import { gerritMirrorPath } from '../forge/gerrit-git.ts'
+import { gerritMirrorPath, gerritTargetBranch } from '../forge/gerrit-git.ts'
 import { gerritAfter, gerritTimeMs } from '../forge/gerrit-http.ts'
 import { CliError, validItems, type Tally } from '../infra/commands.ts'
 import { sameName } from '../infra/text.ts'
@@ -36,6 +36,7 @@ export const GerritConfigSchema = GerritAccountsSchema.extend({
 export type GerritConfig = z.infer<typeof GerritConfigSchema>
 const USERNAME = '[A-Za-z0-9_.\\-]+'
 const GERRIT_PROJECT = '[A-Za-z0-9_.\\-]+(/[A-Za-z0-9_.\\-]+)*'
+const GERRIT_BRANCH = '[A-Za-z0-9._/\\-]+'
 const GERRIT_URL = 'https://[A-Za-z0-9.\\-]+(:\\d+)?'
 /** Query options asking for messages, account details, the current revision and label approvals. */
 const CHANGE_OPTIONS = 'o=MESSAGES&o=DETAILED_ACCOUNTS&o=CURRENT_REVISION&o=DETAILED_LABELS'
@@ -53,6 +54,8 @@ export const gerritKind: SourceKind<GerritConfig> = {
       hint: { zh: '你们自己的 Gerrit 的地址，写作 https://主机[:端口]，不带路径和结尾的斜杠，例如 https://gerrit.example.com。保存时检查凭据能读取项目和账号，然后重启 dsh-superagent。', en: 'The address of your own Gerrit, written https://host[:port] without a path or trailing slash, for example https://gerrit.example.com. Saving checks that the credential reads the account and projects, then restarts dsh-superagent.' } },
     { key: 'project', type: 'text', pattern: GERRIT_PROJECT, label: { zh: '监听的项目', en: 'Project' },
       hint: { zh: 'Gerrit 项目名，可以带组（group/name）或只有一段。这个来源接收这个项目的变更消息和行内评论；智能体账号需要有读取权限。推送与写入由宿主代理，执行器没有 Gerrit 凭据。', en: 'The Gerrit project name, with a group (group/name) or one segment. This Source receives the project\'s change messages and inline comments; the agent account needs read access. Pushes and writes are host-mediated; workers hold no Gerrit credential.' } },
+    { key: 'targetBranch', type: 'text', pattern: GERRIT_BRANCH, label: { zh: '目标分支（可选）', en: 'Target branch (optional)' },
+      hint: { zh: '可选。这个项目的新工单默认把变更提交到这个分支，留空则用项目默认分支。多个工单/agent 可以同时向同一分支提交，各自是一个 change；上传时宿主会刷新镜像并提示落后的工单 rebase。单个工单要求另一个分支时，受理结果里的 target_branch 可覆盖它。保存后重启 dsh-superagent。', en: 'Optional. New Tickets of this project submit their changes to this branch; empty uses the project\'s default branch. Several Tickets or agents may target the same branch, each as its own change; uploads refresh the mirror and report a stale base so the worker can rebase. An accept\'s target_branch overrides it for one Ticket. Saving restarts dsh-superagent.' } },
     { key: 'repos', type: 'rows', layout: 'cards', addLabel: { zh: '添加仓库', en: 'Add repository' },
       rowLabel: { zh: '仓库 {index}', en: 'Repository {index}' },
       label: { zh: '其他仓库（companion）', en: 'Companion repositories' },
@@ -62,6 +65,8 @@ export const gerritKind: SourceKind<GerritConfig> = {
           hint: { zh: '小写字母、数字和 -，以字母开头，最多 32 个字符；保留值 main、gerrit、changes 不可用；保存后不可修改。', en: 'Lowercase letters, digits and -, starting with a letter, up to 32 characters; main, gerrit and changes are reserved; read-only once saved.' } },
         { key: 'project', type: 'text', label: { zh: '项目', en: 'Project' }, pattern: GERRIT_PROJECT,
           hint: { zh: 'Gerrit 项目名，可带组；不能与主项目或其他仓库重复。', en: 'The Gerrit project name, with a group if any; it may not repeat the primary project or another repository.' } },
+        { key: 'targetBranch', type: 'text', optional: true, label: { zh: '目标分支（可选）', en: 'Target branch (optional)' }, pattern: GERRIT_BRANCH,
+          hint: { zh: '可选。这个仓库的新工单默认提交到的分支，留空用默认分支；单工单可在受理时用 target_branch 覆盖。多个工单可同时向同一分支提交。', en: 'Optional. The branch new Tickets of this repository submit to; empty uses the default branch. An accept\'s target_branch overrides it for one Ticket. Several Tickets may target the same branch.' } },
         { key: 'description', type: 'text', label: { zh: '说明', en: 'Description' }, optional: true, multiline: true, maxLength: LIMITS.repoDescription,
           hint: { zh: '可选。帮助评估判断请求涉及哪些仓库，写清用途和关键词，例如“前端 web 应用”“protobuf 协议库”。', en: 'Optional. Helps assessments choose the repositories a request involves; put the purpose and keywords here, such as "frontend web app" or "protobuf definitions".' } },
         { key: 'prepare', type: 'text', label: { zh: '准备命令', en: 'Prepare command' }, optional: true, multiline: true, maxLength: LIMITS.prepareCommand,
@@ -125,6 +130,7 @@ export const gerritKind: SourceKind<GerritConfig> = {
     variables: [
       { key: 'DSH_SUPERAGENT_GERRIT_URL', description: { zh: 'Gerrit 的地址，https://主机[:端口]', en: 'The Gerrit server\'s address, https://host[:port]' } },
       { key: 'DSH_SUPERAGENT_GERRIT_PROJECT', description: { zh: '这个工单所属仓库的项目（没有工单时是主项目）', en: 'The project of this ticket\'s repository (the primary project when there is no ticket)' } },
+      { key: 'DSH_SUPERAGENT_GERRIT_TARGET_BRANCH', description: { zh: '这个工单的变更要提交到的目标分支：工单显式指定的 target_branch，否则仓库配置的 targetBranch，否则默认分支', en: 'The branch this ticket\'s change targets: the ticket\'s explicit target_branch, else the repository\'s configured targetBranch, else its default branch' } },
       { key: 'DSH_SUPERAGENT_GERRIT_ACCOUNT', description: { zh: '智能体的 Gerrit 账号名；所有 Gerrit 写入都经宿主的 gerrit_* 工具，执行器没有 Gerrit 凭据', en: 'The agent\'s Gerrit account name; every Gerrit write goes through the host\'s gerrit_* tools, and workers hold no Gerrit credential' } },
       { key: 'DSH_SUPERAGENT_GERRIT_IDENTITY', description: { zh: 'dedicated：服务账号，@ 它就是找智能体；personal：本人账号，写出的内容带 [superagent] 前缀和署名，行首写触发词加冒号是找评论者自己的 agent，在触发词前 @ 某人 是找那个人的 agent', en: 'dedicated: a service account, so mentioning it addresses the agent; personal: the operator\'s own account, where what the agent writes carries the [superagent] prefix and signature, a bare trigger line addresses the commenter\'s own agent, and naming someone before the trigger addresses that person\'s agent' } },
       { key: 'DSH_SUPERAGENT_GERRIT_TRIGGER', description: { zh: 'personal 时，人在行首写这个词加冒号来找智能体：不 @ 人时找自己的 agent，@某人 加触发词找那个人的 agent', en: 'With personal, people address an agent by this word and a colon at a line start: alone it addresses their own agent, and after @someone that person\'s agent' } },
@@ -135,9 +141,9 @@ export const gerritKind: SourceKind<GerritConfig> = {
       { key: 'DSH_SUPERAGENT_GERRIT_MIRROR', description: { zh: '这个工单所属仓库在宿主机上的本地镜像路径（只读检查用）；推送只经 gerrit_upload，worker 不直接向 Gerrit push', en: 'The host\'s local mirror path of this ticket\'s repository, for read-only inspection; pushes go only through gerrit_upload, and workers never push to Gerrit directly' } },
     ],
     values: ({ deployment, trigger, repo: repoInput, ticket }) => {
-      const blank: Record<string, string> = { DSH_SUPERAGENT_GERRIT_URL: '', DSH_SUPERAGENT_GERRIT_PROJECT: '', DSH_SUPERAGENT_GERRIT_ACCOUNT: '',
-        DSH_SUPERAGENT_GERRIT_IDENTITY: '', DSH_SUPERAGENT_GERRIT_TRIGGER: '', DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL: '', DSH_SUPERAGENT_GERRIT_CHANGE: '',
-        DSH_SUPERAGENT_GERRIT_CHANGE_URL: '', DSH_SUPERAGENT_GERRIT_TOPIC: '', DSH_SUPERAGENT_GERRIT_MIRROR: '' }
+      const blank: Record<string, string> = { DSH_SUPERAGENT_GERRIT_URL: '', DSH_SUPERAGENT_GERRIT_PROJECT: '', DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: '',
+        DSH_SUPERAGENT_GERRIT_ACCOUNT: '', DSH_SUPERAGENT_GERRIT_IDENTITY: '', DSH_SUPERAGENT_GERRIT_TRIGGER: '', DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL: '',
+        DSH_SUPERAGENT_GERRIT_CHANGE: '', DSH_SUPERAGENT_GERRIT_CHANGE_URL: '', DSH_SUPERAGENT_GERRIT_TOPIC: '', DSH_SUPERAGENT_GERRIT_MIRROR: '' }
       const gerrit = deployment.gerrit
       if (!gerrit) return blank
       const gerritRepos = (deployment.repos ?? []).filter(repo => repo.forge === 'gerrit')
@@ -150,7 +156,9 @@ export const gerritKind: SourceKind<GerritConfig> = {
       const fromTrigger = trigger?.source === SOURCE && (typeof trigger.meta.repoId !== 'string' || trigger.meta.repoId === repo.id)
       const change = fromTrigger ? Number(trigger.meta.changeNumber) || 0 : 0
       const project = fromTrigger && typeof trigger.meta.project === 'string' && trigger.meta.project ? trigger.meta.project : repo.project
-      return { DSH_SUPERAGENT_GERRIT_URL: gerrit.url, DSH_SUPERAGENT_GERRIT_PROJECT: repo.project, DSH_SUPERAGENT_GERRIT_ACCOUNT: gerrit.login,
+      return { DSH_SUPERAGENT_GERRIT_URL: gerrit.url, DSH_SUPERAGENT_GERRIT_PROJECT: repo.project,
+        DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: gerritTargetBranch(repo, ticket?.targetBranch) ?? '',
+        DSH_SUPERAGENT_GERRIT_ACCOUNT: gerrit.login,
         DSH_SUPERAGENT_GERRIT_IDENTITY: gerrit.identity, DSH_SUPERAGENT_GERRIT_TRIGGER: gerrit.identity === 'personal' ? gerrit.trigger : '',
         DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL: gerrit.email, DSH_SUPERAGENT_GERRIT_CHANGE: change ? String(change) : '',
         DSH_SUPERAGENT_GERRIT_CHANGE_URL: change ? gerritChangeUrl(gerrit.url, project, change) : '',

@@ -28,6 +28,8 @@ One request across several repositories becomes one requirement group with one t
 If you cannot settle which repositories the request spans, or its direction across them, ignore quietly rather than guessing; do not split one request into several accepts or groups.
 For an answer-only accept, declare only the repositories the answer reads, preferably as context; an answer ticket never uploads a change.
 
+For a Gerrit accept, pass `target_branch` only when the requester explicitly named the branch the change must target, such as “submit to feat/i18n” or “base it on feat/i18n”; omit it otherwise (including for an answer-only accept) so the host uses the repository's configured target branch or its default branch. Never choose a target branch from context or preference; when passed, it applies to every repository of the accept.
+
 Before matching rules, establish three independent facts: the discussion targets this project (or, on a multi-repository deployment, one of its repositories), the participants express intent to have a specific change implemented, and the direction is sufficiently settled for a small local edit.
 A hypothetical preference or a discussion of another product is not an implementation request, even when its vocabulary matches a rule.
 Do not convert an open design debate into a change ticket; a concrete question that an answer rule covers may still be answered.

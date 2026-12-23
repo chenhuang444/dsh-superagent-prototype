@@ -384,7 +384,9 @@ export interface Execution { name: string; directory: string; assignment: string
   /** The repository this ticket works in; `main` when absent (records before multi-repository groups). */
   repoId?: string
   /** Its role in its group; `change` when absent. */
-  role?: RepoRole }
+  role?: RepoRole
+  /** The branch the ticket's change targets, when the requester named one explicitly (Gerrit); absent uses the repository's target or default branch. */
+  targetBranch?: string }
 export interface ExecutionTier { name: string; provider: string; model: string; reasoningEffort?: string }
 /** A tier's short label for people: its name and model, such as `ui · anthropic/claude-opus`. */
 export const tierLabel = (tier: ExecutionTier): string =>

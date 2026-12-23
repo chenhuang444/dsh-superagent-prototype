@@ -38,10 +38,12 @@ interface Skill { name: string; description: string; content: string }
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  * The orchestrator limit was raised from 59,000 for multi-repository requirement groups: the main Session's route,
  * assessment, repository-read and reply descriptions gained the repository catalog fields (`repos`, `repo`), about 1.2k
- * characters. Rule Sources and the merged/closed resume rules changed the shared prompt texts without passing this limit,
- * and a GitHub deployment's built-in prompts, skills and Executor tools are held by tests/github-baseline.spec.ts.
+ * characters. It was raised from 61,000 to 61,500 for the Gerrit target-branch accept field (`target_branch` in both the
+ * assessment and route schemas, about 360 characters). Rule Sources and the merged/closed resume rules changed the shared
+ * prompt texts without passing this limit, and a GitHub deployment's built-in prompts, skills and Executor tools are held
+ * by tests/github-baseline.spec.ts.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 61_000, worker: 40_500 }
+const BUDGET: Record<Role, number> = { orchestrator: 61_500, worker: 40_500 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'

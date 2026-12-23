@@ -19,6 +19,8 @@ A request over several repositories becomes a requirement group with one ticket 
 Do not split one request across several accepts or groups, and omit repos when the deployment has one repository.
 The accept answer names the primary ticket and, for a group, returns its group card and ticket_ids; each repository then has its own ticket, directory, worker and change.
 
+For a Gerrit accept, an accept item may also carry `target_branch`, only when the requester explicitly named the branch the change must target, such as “submit to feat/i18n” or “base it on feat/i18n”; omit it otherwise so the host uses the repository's configured target branch or its default branch. Never choose a target branch from context or preference; when passed, it applies to every repository of the accept.
+
 When a worker reports a ready result or a concrete question requiring the ticket owner's decision, complete the handoff in the ticket’s originating conversation.
 A group member's ready report covers only its repository's part: do not send the group's result before the group ended.
 A structured human_action request may arrive while the worker is still working; deliver it promptly without waiting for a blocked report.

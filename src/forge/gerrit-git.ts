@@ -199,6 +199,44 @@ export function ticketBranches(ticket: Pick<Ticket, 'execution'>): { names: stri
   return { names, branch: sanitized }
 }
 
+/** A target branch name a host git command can use; unsafe ref syntax is refused before any fetch. */
+const TARGET_BRANCH_UNSAFE = /[\s~^:?*[\\]/
+/**
+ * The branch a ticket's Gerrit change targets: the branch the requester named for the ticket (`explicit`), else the
+ * repository's configured `targetBranch`, else its default branch. `undefined` when none is known.
+ */
+export function gerritTargetBranch(repo: Pick<RepoAccount, 'defaultBranch' | 'targetBranch'>, explicit?: string): string | undefined {
+  return explicit?.trim() || repo.targetBranch?.trim() || repo.defaultBranch?.trim() || undefined
+}
+/**
+ * Returns the usable target branch, or throws naming what to fix: no target and no default branch, or a branch name git
+ * cannot address. The host fetches the branch fresh and verifies it exists.
+ */
+export function assertGerritTargetBranch(branch: string | undefined, project: string): string {
+  if (!branch) throw new Error(`The target branch of ${project} is unknown; set a target branch or check the project's default branch`)
+  if (TARGET_BRANCH_UNSAFE.test(branch) || branch === '.' || branch === '..' || branch.startsWith('-') || branch.startsWith('/')
+    || branch.endsWith('/') || branch.includes('//') || branch.includes('..') || branch.endsWith('.lock')) {
+    throw new Error(`The target branch ${JSON.stringify(branch)} of ${project} is not a usable git branch name`)
+  }
+  return branch
+}
+/**
+ * Refreshes the persistent mirror's `refs/heads/<branch>` from a repository that just fetched the target from Gerrit, so
+ * the ticket worktree can `git fetch origin <branch>` and rebase onto the target an upload just validated. The mirror's
+ * other branches stay at the snapshot `prepareGerritWorkspace` fetched.
+ */
+export async function refreshGerritMirrorBranch(input: {
+  mirror: string; branch: string; source: string; sourceRef?: string; git?: GitRunner; signal?: AbortSignal
+}): Promise<void> {
+  const git = input.git ?? hostGit()
+  const exists = await git(['-C', input.mirror, 'rev-parse', '--git-dir'], { signal: input.signal }).then(() => true, () => false)
+  if (!exists) return
+  await withLock(input.mirror, async () => {
+    await git(['-C', input.mirror, 'fetch', '--no-tags', input.source, `+${input.sourceRef ?? 'refs/heads/target'}:refs/heads/${input.branch}`],
+      { signal: input.signal })
+  })
+}
+
 /** One Gerrit ticket workspace to prepare: its repository, worktree directory and the ticket whose branch it gets. */
 export interface PrepareGerritInput {
   deployment: Pick<Deployment, 'stateDir' | 'gerrit'>
@@ -219,23 +257,25 @@ async function emptyOrMissing(directory: string): Promise<boolean> {
 }
 
 /**
- * Ensures the ticket's Gerrit worktree exists and starts from the repository's default branch, without giving the worker
- * any Gerrit credential:
+ * Ensures the ticket's Gerrit worktree exists and starts from its target branch, without giving the worker any Gerrit
+ * credential:
  * 1. Ensures the host's bare mirror `<stateDir>/gerrit-mirrors/<repoId>.git` exists, points at the project's authenticated
  *    `/a/` URL and is updated from Gerrit with host-only netrc authentication (`+refs/heads/*:refs/heads/*`).
- * 2. When `directory` is missing or empty, clones the mirror into it, checks out `repo.defaultBranch` and switches to a
- *    local branch named for the ticket (`gerritWorkBranch`), with the agent's name and commit email as its local identity.
- *    A non-empty directory is left as it is, so a retried launch keeps the worker's commits.
- * @throws Error with a clear message when the mirror cannot be fetched, the default branch is unknown or the clone fails.
+ * 2. When `directory` is missing or empty, clones the mirror into it, checks out the ticket's target branch (the ticket's
+ *    `execution.targetBranch`, else `repo.targetBranch`, else `repo.defaultBranch`) and switches to a local branch named
+ *    for the ticket (`gerritWorkBranch`), tracking `origin/<target>`, with the agent's name and commit email as its local
+ *    identity. A non-empty directory is left as it is, so a retried launch keeps the worker's commits.
+ * @throws Error with a clear message when the mirror cannot be fetched, the target branch is unknown or missing from the
+ * mirror, or the clone fails.
  */
 export async function prepareGerritWorkspace(input: PrepareGerritInput): Promise<void> {
   const { deployment, repo, ticket, directory } = input
   const account = gerritOf(deployment)
   if (repo.forge !== 'gerrit') throw new Error(`Repository ${repo.id} is not a Gerrit repository`)
   const project = repo.project
-  const targetBranch = repo.defaultBranch
-  if (!targetBranch) throw new Error(`The default branch of ${project} is unknown; setup did not resolve it`)
+  const targetBranch = assertGerritTargetBranch(gerritTargetBranch(repo, ticket.execution?.targetBranch), project)
   const mirror = gerritMirrorPath(deployment.stateDir, repo.id)
+  const mirrorHead = repo.defaultBranch ?? targetBranch
   const git = input.git ?? hostGit()
   const timeoutMs = input.fetchTimeoutMs ?? 300_000
   await withLock(mirror, async () => {
@@ -256,14 +296,22 @@ export async function prepareGerritWorkspace(input: PrepareGerritInput): Promise
       }
       const branch = await git(['-C', mirror, 'rev-parse', '--verify', `refs/heads/${targetBranch}`], { signal: input.signal })
         .then(() => true, () => false)
-      if (!branch) throw new Error(`The default branch ${targetBranch} of ${project} is not in the Gerrit mirror`)
-      await git(['-C', mirror, 'symbolic-ref', 'HEAD', `refs/heads/${targetBranch}`], { signal: input.signal })
+      if (!branch) {
+        const named = targetBranch === repo.defaultBranch ? 'default branch' : 'target branch'
+        throw new Error(`The ${named} ${targetBranch} of ${project} is not in the Gerrit mirror`)
+      }
+      await git(['-C', mirror, 'symbolic-ref', 'HEAD', `refs/heads/${mirrorHead}`], { signal: input.signal })
       if (!(await emptyOrMissing(directory))) return
       await mkdir(directory, { recursive: true })
       try {
         await git(['clone', mirror, directory], { signal: input.signal })
         const { branch: workBranch } = ticketBranches(ticket)
-        if (workBranch !== targetBranch) await git(['-C', directory, 'checkout', '-B', workBranch, `origin/${targetBranch}`], { signal: input.signal })
+        // Clone starts on the mirror's HEAD (the default branch); switch to the ticket branch based on the target branch.
+        if (workBranch !== targetBranch || targetBranch !== mirrorHead) {
+          await git(['-C', directory, 'checkout', '-B', workBranch, `origin/${targetBranch}`], { signal: input.signal })
+        }
+        // Track the target branch so git status reports progress against what the change must land on, not the default.
+        await git(['-C', directory, 'branch', '--set-upstream-to', `origin/${targetBranch}`, workBranch], { signal: input.signal })
         // The worker's commits must be authored and committed as the agent account; a local identity makes the default do so.
         if (account.login) await git(['-C', directory, 'config', 'user.name', account.login], { signal: input.signal })
         if (account.email) await git(['-C', directory, 'config', 'user.email', account.email], { signal: input.signal })

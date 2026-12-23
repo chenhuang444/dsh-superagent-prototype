@@ -19,7 +19,7 @@ import { changeOf, changesOf, claimChange, readChange } from '../../sources/gerr
 import { gerritChangeUrl, SOURCE } from '../../sources/gerrit-trigger.ts'
 import type { SourceContext } from '../../sources/host.ts'
 import { uploadGerritChange, type GerritHttp } from '../../forge/gerrit-upload.ts'
-import type { GitRunner } from '../../forge/gerrit-git.ts'
+import { gerritMirrorPath, type GitRunner } from '../../forge/gerrit-git.ts'
 import { tool, type Tool } from './tool.ts'
 
 /** One change a ticket may act on, and why it is in scope. */
@@ -192,11 +192,14 @@ export function gerritTools(ctx: SourceContext, ticketId: string, options: Gerri
     tool({
       name: 'gerrit_upload',
       description: 'Upload this ticket\'s change to Gerrit from its ticket branch: the host checks the clean worktree, the branch, the '
-        + 'commit email and that the branch adds exactly one non-merge commit on top of the target branch, adds a Change-Id when the commit '
-        + 'has none, pushes the commit for review with the ticket\'s topic and binds the change to the ticket. Never run git push yourself. '
-        + 'Keep one commit ahead of the target branch; after amending it (keeping its Change-Id), call again to upload a new patchset of the '
-        + 'same change. Calling it again for the commit already uploaded returns the change without pushing. A source change receives '
-        + 'comments only; comment on it with gerrit_reply instead. Returns change_number, url, patchset and reused.',
+        + 'commit email and that the branch adds exactly one non-merge commit on top of the target branch ($DSH_SUPERAGENT_GERRIT_TARGET_BRANCH), '
+        + 'adds a Change-Id when the commit has none, pushes the commit for review with the ticket\'s topic and binds the change to the ticket. '
+        + 'Never run git push yourself. Keep one commit ahead of the target branch; after amending it (keeping its Change-Id), call again to '
+        + 'upload a new patchset of the same change. Calling it again for the commit already uploaded returns the change without pushing. '
+        + 'When the target branch advanced since the commit\'s base, the result includes target_moved: true and the host has refreshed the '
+        + 'local mirror target, so fetch origin <target>, rebase, and call again to upload a new patchset before reporting ready. A source '
+        + 'change receives comments only; comment on it with gerrit_reply instead. Returns change_number, url, patchset, reused and, when '
+        + 'the target moved, target_moved.',
       schema: z.object({}).strict(),
       execute: async (_args, signal) => {
         const scope = scopeOf(ctx, ticketId)
@@ -214,7 +217,8 @@ export function gerritTools(ctx: SourceContext, ticketId: string, options: Gerri
         // A requirement group's changes share its name as topic; the runtime may pass it, else the Source context holds the group.
         const groupName = options.groupName ?? (scope.ticket.groupId ? ctx.groups?.get(scope.ticket.groupId)?.name : undefined)
         const result = await uploadGerritChange({ account: scope.account, repo: scope.repo, ticket: scope.ticket, state: ctx.state,
-          http: httpOf(commandsOf(signal, scope)), ...options.git ? { git: options.git } : {}, ...groupName ? { groupName } : {}, signal })
+          http: httpOf(commandsOf(signal, scope)), mirror: gerritMirrorPath(ctx.deployment.stateDir, scope.repo.id),
+          ...options.git ? { git: options.git } : {}, ...groupName ? { groupName } : {}, signal })
         // Bind the uploaded change (idempotent: an existing binding of this change is accepted); the record is already saved.
         const change = await readChange(ctx, scope.repo, result.change_number, signal)
         const refused = claimChange(ctx, ticketId, change)

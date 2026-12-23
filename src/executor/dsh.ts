@@ -113,8 +113,9 @@ export function mandateInstructions(mandate: Pick<Mandate, 'strength' | 'answer'
 }
 /**
  * Builds a newly accepted ticket's Execution metadata: its worktree name, workspace directory, assignment text and, from
- * the Engine's preparation context, its repository and role. A requirement group's primary ticket takes the group's name
- * (its shared directory name); every other ticket takes `<worktree_name>-<its own id prefix>`.
+ * the Engine's preparation context, its repository and role; an accept that named a target branch keeps it on the
+ * ticket. A requirement group's primary ticket takes the group's name (its shared directory name); every other ticket
+ * takes `<worktree_name>-<its own id prefix>`.
  */
 export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, settings: Settings,
   stateDir: string, context?: PrepareContext): Execution {
@@ -133,7 +134,8 @@ export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutco
   const tier = outcome.tier ? settings.executor.tiers.find(item => item.name === outcome.tier) : undefined
   return { name, directory: join(executionRoot(settings, stateDir), name), assignment,
     ...context ? { repoId: context.repo.id, role: context.repo.role } : {},
-    ...tier ? { tier: { name: tier.name, ...tier.model } } : {} }
+    ...tier ? { tier: { name: tier.name, ...tier.model } } : {},
+    ...outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {} }
 }
 /** The model of the tier a ticket's Executor took, which its worker's Session starts with, or none for the Executor's default. */
 export function tierModel(ticket: Pick<Ticket, 'execution'>): RoleModel | undefined {

@@ -82,6 +82,7 @@ function makeServer() {
   const gitCalls: { args: string[]; env?: Record<string, string | undefined> }[] = []
   const real = hostGit()
   let next = 101
+  let landings = 0
   const state: UploadState = {
     get: key => uploads.get(key as string),
     set: (key, value) => { if (value === undefined) uploads.delete(key as string); else uploads.set(key as string, value) },
@@ -107,6 +108,22 @@ function makeServer() {
       gitSync(['commit', '-m', `Land ${file}`], seed, OWNER)
       gitSync(['push', server, 'main:refs/heads/main'], seed)
       return gitSync(['rev-parse', 'refs/heads/main'], server)
+    },
+    /** Creates branch `name` at the stand-in server's current main and returns its tip. */
+    branch(name: string): string {
+      const tip = gitSync(['rev-parse', 'refs/heads/main'], server)
+      gitSync(['push', server, `refs/heads/main:refs/heads/${name}`], seed)
+      return tip
+    },
+    /** A commit pushed straight to another branch of the stand-in server, as another ticket landing there would. */
+    landOnBranch(name: string, file: string, content: string): string {
+      const dir = join(root, `branch-${landings++}`)
+      gitSync(['clone', '--branch', name, server, dir], root)
+      writeFileSync(join(dir, file), content)
+      gitSync(['add', '-A'], dir)
+      gitSync(['commit', '-m', `Land ${file}`], dir, OWNER)
+      gitSync(['push', 'origin', `refs/heads/${name}:refs/heads/${name}`], dir)
+      return gitSync(['rev-parse', `refs/heads/${name}`], server)
     },
     git: (async (args, opts = {}) => {
       gitCalls.push({ args, ...opts.env ? { env: opts.env } : {} })
@@ -162,7 +179,9 @@ function makeServer() {
         return [...changes.values()].filter(change => (!project || change.project === project) && (!changeId || change.changeId === changeId))
           .map(change => ({ _number: change.number, project: change.project, change_id: change.changeId, status: change.status,
             current_revision: change.commit, current_revision_number: change.patchset,
-            revisions: { [change.commit]: { _number: change.patchset, commit: change.commit } } }))
+            // As Gerrit answers with o=CURRENT_REVISION alone: the current revision's patchset, without revisions[].commit
+            // (that field needs o=CURRENT_COMMIT); the commit SHA is current_revision.
+            revisions: { [change.commit]: { _number: change.patchset } } }))
       }
       throw new Error(`Unexpected Gerrit ${method} ${path}`)
     }) as GerritHttp,
@@ -387,6 +406,31 @@ it('uses the requirement group name as the topic for a group ticket, and the tic
   expect(uploadTopic(ticket('/w', { groupId: 'g-1' }), 'group-name')).toBe('group-name')
 })
 
+it('uploads to the repository target branch, and a ticket\'s explicit target branch overrides it', async () => {
+  {
+    const srv = makeServer()
+    srv.branch('feat/i18n')
+    srv.commit({ 'src/gap.ts': 'export const gap = 8\n' }, 'Fix the gap')
+    const result = await upload(srv, { repo: { ...srv.repo, targetBranch: 'feat/i18n' } })
+    expect(result).toEqual({ change_number: 101, url: `${WEB}/c/infra/widgets/+/101`, patchset: 1, reused: false })
+    expect(srv.changes.get(srv.record()!.changeId)!.branch).toBe('feat/i18n')
+    expect(srv.pushes[0]!.refspec).toBe('refs/heads/work:refs/for/feat/i18n%topic=fix-gap')
+  }
+  {
+    const srv = makeServer()
+    srv.branch('feat/i18n')
+    srv.branch('release/2.0')
+    srv.commit({ 'src/gap.ts': 'export const gap = 8\n' }, 'Fix the gap')
+    const result = await upload(srv, {
+      repo: { ...srv.repo, targetBranch: 'feat/i18n' },
+      ticket: ticket(srv.worktree, { execution: { name: 'fix-gap', directory: srv.worktree, assignment: '', targetBranch: 'release/2.0' } }),
+    })
+    expect(result).toMatchObject({ change_number: 101, patchset: 1 })
+    expect(srv.changes.get(srv.record()!.changeId)!.branch).toBe('release/2.0')
+    expect(srv.pushes[0]!.refspec).toBe('refs/heads/work:refs/for/release/2.0%topic=fix-gap')
+  }
+})
+
 it('uploads a new patchset to the recorded change when the commit is amended, and reuses the change when nothing changed', async () => {
   const srv = makeServer()
   srv.commit({ 'src/gap.ts': 'export const gap = 8\n' }, 'Fix the gap')
@@ -526,13 +570,19 @@ it('refuses a commit by another email and a commit that changes nothing, and pus
   }
 })
 
-it('accepts a ticket commit based on an older main tip: still exactly one commit not in the advanced target', async () => {
+it('accepts a ticket commit based on an older main tip, refreshes the mirror target and reports target_moved', async () => {
   const srv = makeServer()
-  srv.landOnMain('landed.txt', 'landed\n')
+  const deployment = testGerritDeployment({ stateDir: srv.root, gerrit: srv.account, repos: [srv.repo] })
+  const mirror = gerritMirrorPath(srv.root, 'main')
+  // A first prepare creates the mirror at the current target; the non-empty worktree stays as it is.
+  await prepareGerritWorkspace({ deployment, repo: srv.repo, ticket: ticket(srv.worktree), directory: srv.worktree, git: srv.git })
+  const landed = srv.landOnMain('landed.txt', 'landed\n')
   srv.commit({ 'src/gap.ts': 'export const gap = 8\n' }, 'Fix the gap')
-  const result = await upload(srv)
-  expect(result).toMatchObject({ change_number: 101, patchset: 1 })
+  const result = await upload(srv, { mirror })
+  expect(result).toMatchObject({ change_number: 101, patchset: 1, target_moved: true })
   expect(srv.changes.get(srv.record()!.changeId)!.commit).toBe(gitSync(['rev-parse', 'HEAD'], srv.worktree))
+  // The upload refreshed the persistent mirror's target ref so the worker can fetch and rebase onto the new tip.
+  expect(gitSync(['rev-parse', 'refs/heads/main'], mirror)).toBe(landed)
 })
 
 it('refuses an ended ticket, a context ticket, an answer ticket, a non-Gerrit repository and a missing default branch', async () => {
@@ -571,9 +621,10 @@ it('queries and filters the change by Change-Id, reading the current revision\'s
   const http: GerritHttp = async (method, path) => {
     calls.push({ method, path })
     return [
-      { _number: 5, project: 'other/project', change_id: id, status: 'NEW', current_revision: 'other', revisions: { other: { _number: 1, commit: 'other' } } },
-      { _number: 12, project: PROJECT, change_id: `I${'4'.repeat(40)}`, status: 'NEW', current_revision: 'another', revisions: { another: { _number: 1, commit: 'another' } } },
-      { _number: 12, project: PROJECT, change_id: id, status: 'NEW', current_revision: main, revisions: { [main]: { _number: 3, commit: main } } },
+      { _number: 5, project: 'other/project', change_id: id, status: 'NEW', current_revision: 'other', revisions: { other: { _number: 1 } } },
+      { _number: 12, project: PROJECT, change_id: `I${'4'.repeat(40)}`, status: 'NEW', current_revision: 'another', revisions: { another: { _number: 1 } } },
+      // Gerrit answers with o=CURRENT_REVISION only: current_revision is the commit SHA; revisions[].commit is absent.
+      { _number: 12, project: PROJECT, change_id: id, status: 'NEW', current_revision: main, revisions: { [main]: { _number: 3 } } },
     ]
   }
   expect(await findChangeByChangeId(http, PROJECT, id)).toEqual({ number: 12, project: PROJECT, changeId: id, status: 'NEW', commit: main, patchset: 3 })
@@ -619,6 +670,33 @@ it('prepares the bare mirror and clones a ticket worktree from it on the ticket 
   expect(gitSync(['-C', empty, 'rev-parse', '--abbrev-ref', 'HEAD'], empty)).toBe('fix-gap')
 })
 
+it('prepares the ticket branch from the configured target branch, tracking it, and uploads there', async () => {
+  const srv = makeServer()
+  const base = srv.branch('feat/i18n')
+  const target = srv.landOnBranch('feat/i18n', 'i18n.txt', 'i18n\n')
+  expect(target).not.toBe(base)
+  const repo = { ...srv.repo, targetBranch: 'feat/i18n' }
+  const deployment = testGerritDeployment({ stateDir: srv.root, gerrit: srv.account, repos: [repo] })
+  const directory = join(srv.root, 'prepared-target', 'fix-gap')
+  const mirror = gerritMirrorPath(srv.root, 'main')
+  await prepareGerritWorkspace({ deployment, repo, ticket: ticket(directory), directory, git: srv.git })
+  // The mirror and clone start at the target tip, not the repository's default branch, and track it so git status compares to it.
+  expect(gitSync(['rev-parse', 'refs/heads/feat/i18n'], mirror)).toBe(target)
+  expect(gitSync(['-C', directory, 'rev-parse', '--abbrev-ref', 'HEAD'], directory)).toBe('fix-gap')
+  expect(gitSync(['-C', directory, 'rev-parse', 'HEAD'], directory)).toBe(target)
+  expect(gitSync(['-C', directory, 'rev-parse', '--abbrev-ref', '@{upstream}'], directory)).toBe('origin/feat/i18n')
+  expect(readFileSync(join(directory, 'i18n.txt'), 'utf8')).toBe('i18n\n')
+  // A commit on that worktree uploads to the configured target branch, not the default branch.
+  writeFileSync(join(directory, 'src-gap.ts'), 'export const gap = 8\n')
+  gitSync(['add', '-A'], directory)
+  gitSync(['commit', '-m', 'Fix the gap'], directory)
+  const result = await upload(srv, { repo, ticket: ticket(directory), mirror })
+  expect(result).toMatchObject({ change_number: 101, patchset: 1 })
+  expect(result).not.toHaveProperty('target_moved')
+  expect(srv.changes.get(srv.record()!.changeId)!.branch).toBe('feat/i18n')
+  expect(srv.pushes[0]!.refspec).toBe('refs/heads/work:refs/for/feat/i18n%topic=fix-gap')
+})
+
 it('fails workspace preparation clearly for a missing credential, an unknown default branch and a non-Gerrit repository', async () => {
   const srv = makeServer()
   const deployment = testGerritDeployment({ stateDir: srv.root, gerrit: srv.account, repos: [srv.repo] })
@@ -628,6 +706,9 @@ it('fails workspace preparation clearly for a missing credential, an unknown def
     repo: srv.repo, ticket: ticket(join(srv.root, 'second')), directory: join(srv.root, 'second'), git: srv.git })).rejects.toThrow('cannot be read')
   await expect(prepareGerritWorkspace({ deployment, repo: { ...srv.repo, defaultBranch: 'release' },
     ticket: ticket(join(srv.root, 'third')), directory: join(srv.root, 'third'), git: srv.git })).rejects.toThrow('default branch release of infra/widgets is not in the Gerrit mirror')
+  await expect(prepareGerritWorkspace({ deployment, repo: { ...srv.repo, targetBranch: 'feat/missing' },
+    ticket: ticket(join(srv.root, 'fourth')), directory: join(srv.root, 'fourth'), git: srv.git }))
+    .rejects.toThrow('target branch feat/missing of infra/widgets is not in the Gerrit mirror')
   await expect(prepareGerritWorkspace({ deployment, repo: { ...srv.repo, forge: 'gitlab' }, ticket: ticket(directory), directory, git: srv.git }))
     .rejects.toThrow('is not a Gerrit repository')
   // The ticket branch name is the sanitized short name; a branch ending in the name also counts as the ticket's.

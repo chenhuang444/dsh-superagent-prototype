@@ -15,14 +15,15 @@ const GitilesTreeSchema = z.looseObject({ entries: z.array(z.looseObject({ name:
 
 /**
  * Reads a non-hidden file through Gerrit's REST content endpoint (base64) or a non-hidden directory through the Gitiles
- * plugin's JSON listing (`/plugins/gitiles/<project>/+/refs/heads/<branch>/<path>?format=JSON`), from `repo`'s default
- * branch (`master` when unknown). Hidden parts and `node_modules` are refused, as for GitLab.
+ * plugin's JSON listing (`/plugins/gitiles/<project>/+/refs/heads/<branch>/<path>?format=JSON`), from `repo`'s configured
+ * target branch when set, else its default branch (`master` when unknown). Hidden parts and `node_modules` are refused, as
+ * for GitLab.
  */
 export async function readPath(commands: Commands, repo: RepoAccountLike, path: string, kind: 'file' | 'directory'): Promise<string> {
   const scoped = commands.withRepo(repo.id)
   const parts = path.split('/').filter(part => part && part !== '.')
   if (parts.some(hidden)) throw new Error('Only non-hidden repository source paths are available')
-  const branch = repo.defaultBranch || 'master'
+  const branch = repo.targetBranch || repo.defaultBranch || 'master'
   if (kind === 'file') {
     const answer = await scoped.gerrit(z.looseObject({ content: z.string() }), 'GET',
       `projects/${encodeURIComponent(repo.project)}/branches/${encodeURIComponent(branch)}/files/${encodeURIComponent(parts.join('/'))}/content`)
@@ -39,8 +40,8 @@ export async function readPath(commands: Commands, repo: RepoAccountLike, path: 
   if (!entries.length) throw new Error(`${path} is not a directory`)
   return entries.map(entry => entry.name).sort().join('\n')
 }
-/** The fields path reads need of a repository: its routing id, project and default branch. */
-type RepoAccountLike = { id: string; project: string; defaultBranch?: string | undefined }
+/** The fields path reads need of a repository: its routing id, project, configured target branch and default branch. */
+type RepoAccountLike = { id: string; project: string; targetBranch?: string | undefined; defaultBranch?: string | undefined }
 export { readPath as readGerritPath }
 
 /** The deployment's Gerrit identity, which marks the agent's and the owner's own messages under `personal`. */

@@ -30,6 +30,7 @@ export const AssessmentSchema = z.object({
   title: z.string().min(1).max(160),
   worktree_name: WorktreeNameSchema.optional(),
   executor_tier: z.string().trim().min(1).optional().describe(`For acceptance: ${TIER_DESCRIPTION}`),
+  target_branch: z.string().trim().min(1).max(200).optional().describe('For a Gerrit repository: the target branch the requester explicitly named for the change; omit otherwise.'),
   repos: z.array(z.object({ repo_id: z.string().min(1), role: z.enum(['change', 'context']).optional() }).strict()).optional()
     .describe('For acceptance, only for a multi-repository deployment: every repository the work involves, primary first, each as a change (edits the repository and opens its review) or context (reads it for reference) repository; omit for a single-repository request.'),
   scope: z.string().max(1500),

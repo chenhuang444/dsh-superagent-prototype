@@ -215,7 +215,9 @@ export function multiForgeNote(forges: readonly ForgeKind[]): string {
     + `${FORGE_NAMES[primary]}; each repository in \`repositories\` names its own forge. A ticket's worker follows its repository's forge: its `
     + `prompt, Source skill (${skills}) and tools are that forge's, and its card and review end notices name the review by its repository's `
     + `forge key (${keys}). When a request touches repositories of different forges, route and read it by repository: each ticket uses its `
-    + `own repository's forge, tools and review key, not the primary forge's for another repository.`
+    + `own repository's forge, tools and review key, not the primary forge's for another repository. For a Gerrit repository, an accept may set `
+    + `target_branch only when the requester explicitly named the branch the change must target (such as "submit to feat/i18n"); omit it to use `
+    + `the repository's configured target or default branch.`
 }
 
 /** An override whose built-in text changed since its `base`, with that text when kept, or whose part this version no longer has. */

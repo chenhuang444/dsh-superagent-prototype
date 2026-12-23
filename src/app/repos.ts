@@ -18,6 +18,8 @@ export interface RepositoryOption {
    */
   primary: boolean
   default_branch?: string
+  /** The Gerrit target branch this repository's changes use when configured (otherwise its default branch). */
+  target_branch?: string
 }
 
 /** One repository a routing item or assessment declared, with the role it plays in the request. */
@@ -65,7 +67,8 @@ export function repositoriesPayload(repos: readonly RepoAccount[] | undefined, s
   return {
     repositories: repos.map(repo => ({ id: repo.id, forge: repo.forge, project: repo.project,
       ...repo.description ? { description: repo.description } : {}, primary: repo.id === 'main',
-      ...repo.defaultBranch ? { default_branch: repo.defaultBranch } : {} })),
+      ...repo.defaultBranch ? { default_branch: repo.defaultBranch } : {},
+      ...repo.targetBranch ? { target_branch: repo.targetBranch } : {} })),
     ...sourceRepoId ? { source_repo: sourceRepoId } : {},
   }
 }

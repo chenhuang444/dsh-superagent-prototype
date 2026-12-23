@@ -4,7 +4,7 @@ import { gerritForge } from '../src/forge/gerrit.ts'
 import { forgeOf } from '../src/forge/index.ts'
 import { gerritThreadContext, readGerrit, readPath, flatComments } from '../src/sources/gerrit-read.ts'
 import { changeMessageTrigger, changeRef, commentTrigger, ChangeSchema, type Change, type Comments } from '../src/sources/gerrit-trigger.ts'
-import { AGENT, ALICE, CHANGE_URL, change, commentsOf, comment, gerritApi, gerritHost, GERRIT_URL, message, testMixedGerritDeployment,
+import { AGENT, ALICE, CHANGE_URL, change, commentsOf, comment, gerritApi, gerritHost, GERRIT_URL, message, testGerritRepo, testMixedGerritDeployment,
   testMultiRepoGerritDeployment, user, webChange } from './fixtures/gerrit.ts'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -251,4 +251,18 @@ it('serves repository reads and resources through the Gerrit forge', async () =>
   expect(api.calls.every(call => call.path.includes('acme%2Fweb'))).toBe(true)
   expect(await gerritForge.resource.read(h.commands, 'gerrit/web/changes/7')).toMatchObject({ number: 7, project: 'acme/web' })
   h.store.close()
+  // A repository configured with a target branch reads files from that branch instead of its default branch.
+  const target = testMultiRepoGerritDeployment({ repos: [testGerritRepo('main', 'acme/widgets', { targetBranch: 'feat/i18n' }),
+    testGerritRepo('web', 'acme/web')] })
+  const targeted = gerritHost({}, { deployment: target })
+  const targetApi = gerritApi({
+    'projects/acme%2Fwidgets/branches/feat%2Fi18n/files/README.md/content': { content: base64('i18n readme\n') },
+    'projects/acme%2Fweb/branches/main/files/README.md/content': { content: base64('web readme\n') },
+  })
+  expect(await gerritForge.readPath(targeted.commands, repoOf(targeted.deployment, 'main'), 'README.md', 'file')).toBe('i18n readme\n')
+  // A repository without a configured target branch keeps reading its default branch.
+  expect(await gerritForge.readPath(targeted.commands, repoOf(targeted.deployment, 'web'), 'README.md', 'file')).toBe('web readme\n')
+  expect(targetApi.calls.map(call => call.path)).toEqual([
+    'projects/acme%2Fwidgets/branches/feat%2Fi18n/files/README.md/content', 'projects/acme%2Fweb/branches/main/files/README.md/content'])
+  targeted.store.close()
 })

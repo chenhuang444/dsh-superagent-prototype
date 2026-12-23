@@ -18,7 +18,8 @@ import { z } from 'zod'
 import type { Ticket } from '../core/index.ts'
 import type { GerritAccount, RepoAccount } from '../deployment.ts'
 import { KV, type GerritUploadRecord } from '../kv.ts'
-import { hostGit, gerritRemoteUrl, ticketBranches, withAskpass, type GitRunner } from './gerrit-git.ts'
+import { hostGit, gerritRemoteUrl, ticketBranches, withAskpass, gerritTargetBranch, assertGerritTargetBranch, refreshGerritMirrorBranch,
+  type GitRunner } from './gerrit-git.ts'
 import { gerritChangePage } from '../sources/gerrit-channel.ts'
 
 export { gerritMirrorPath, prepareGerritWorkspace, gerritWorkBranch } from './gerrit-git.ts'
@@ -44,7 +45,9 @@ const unique = (values: readonly string[]): string[] => [...new Set(values.map(v
 
 /**
  * Finds the change that carries `changeId` in `project`, if any: queries `changes/?q=project:<project> change:<Change-Id>`
- * with the current revision so the result names the current commit and patchset. `undefined` when there is none.
+ * with `o=CURRENT_REVISION` so the result names the current commit and patchset. Gerrit's `current_revision` is the commit
+ * SHA of the current patch set; `revisions[].commit` needs `o=CURRENT_COMMIT`, so the commit is read from
+ * `current_revision` and `revisions` only supplies the patchset number. `undefined` when there is none.
  */
 export async function findChangeByChangeId(http: GerritHttp, project: string, changeId: string): Promise<FoundChange | undefined> {
   const query = `project:${project} change:${changeId}`
@@ -54,8 +57,9 @@ export async function findChangeByChangeId(http: GerritHttp, project: string, ch
     if (change.project !== project || change.change_id !== changeId) continue
     const revision = change.current_revision ? change.revisions?.[change.current_revision] : undefined
     const patchset = revision?._number ?? change.current_revision_number ?? undefined
+    const commit = change.current_revision?.trim() || revision?.commit?.trim()
     return { number: change._number, project: change.project, changeId: change.change_id, status: change.status ?? 'NEW',
-      ...revision?.commit ? { commit: revision.commit } : {}, ...patchset != null ? { patchset } : {} }
+      ...commit ? { commit } : {}, ...patchset != null ? { patchset } : {} }
   }
   return undefined
 }
@@ -296,8 +300,10 @@ export interface PushFindInput {
   git?: GitRunner
   signal?: AbortSignal
   fetchTimeoutMs?: number
+  /** The ticket repository's persistent mirror: its target ref is refreshed from the fresh fetch so the worker can rebase. */
+  mirror?: string
 }
-export interface PushResult { change: number; url: string; patchset: number; reused: boolean; pushed: boolean }
+export interface PushResult { change: number; url: string; patchset: number; reused: boolean; pushed: boolean; target_moved?: true }
 
 /**
  * Pushes the ticket's commit to Gerrit and reads the change back:
@@ -306,7 +312,9 @@ export interface PushResult { change: number; url: string; patchset: number; reu
  *    Change-Id that already belongs to another change (a copied Change-Id would add a patchset to it), except when the
  *    change's current revision is exactly this commit, which means an earlier push succeeded before its record was saved.
  * 2. Validates the commit against the target branch fetched fresh from Gerrit and against the worker's branch and clean
- *    worktree ({@link validateCommit}).
+ *    worktree ({@link validateCommit}). The fresh target tip also refreshes the persistent mirror's target branch, so the
+ *    ticket worktree can fetch and rebase onto it; when the commit is based on an older target tip, the result carries
+ *    `target_moved` so the worker knows to rebase and upload again.
  * 3. Unless reused, creates the temporary bare repo, fetches the target branch from Gerrit and the worker's branches from
  *    the ticket worktree, updates `refs/heads/work`, and pushes exactly `refs/heads/work:refs/for/<branch>%topic=<topic>`
  *    with host-only netrc authentication. No push option but the topic is passed.
@@ -316,11 +324,11 @@ export interface PushResult { change: number; url: string; patchset: number; reu
  */
 export async function pushAndFindChange(input: PushFindInput): Promise<PushResult> {
   const git = input.git ?? hostGit()
-  const { account, repo, targetBranch, topic, commit, changeId, record, http, signal } = input
+  const { account, repo, targetBranch, topic, commit, changeId, record, http, signal, mirror } = input
   const project = repo.project
   if (!project) throw new Error('The repository has no Gerrit project')
   if (!topic) throw new Error('The change topic is empty; the ticket has no short name or group name to use')
-  if (!targetBranch || /[\s~^:?*[\\]/.test(targetBranch)) throw new Error(`The target branch ${JSON.stringify(targetBranch)} is not a usable git branch name`)
+  assertGerritTargetBranch(targetBranch, project)
   // Step 1: what Gerrit already knows about this Change-Id, before anything is pushed.
   const existing = await findChangeByChangeId(http, project, changeId)
   if (existing && existing.status !== 'NEW') {
@@ -346,6 +354,7 @@ export async function pushAndFindChange(input: PushFindInput): Promise<PushResul
   // Step 2-4: fetch, validate, push and verify, all with a private temporary bare repo and an askpass program.
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-gerrit-upload-'))
   const bare = join(scratch, 'work.git')
+  let targetMoved = false
   try {
     await git(['init', '--bare', bare], { signal })
     await withAskpass(account, async (_askpass, authEnv) => {
@@ -356,6 +365,9 @@ export async function pushAndFindChange(input: PushFindInput): Promise<PushResul
       } catch (error) {
         throw new Error(`Could not fetch ${targetBranch} of ${project} from Gerrit: ${reason(error)}`)
       }
+      const targetTip = (await git(['-C', bare, 'rev-parse', '--verify', 'refs/heads/target'], { signal })).trim()
+      // Refresh the mirror's target ref first, even if validation or the push fails, so the worker can rebase on it.
+      if (mirror) await refreshGerritMirrorBranch({ mirror, branch: targetBranch, source: bare, git, signal })
       try {
         await git(['-C', bare, 'fetch', '--no-tags', input.worktree.directory, '+refs/heads/*:refs/worker/*'], { signal })
       } catch (error) {
@@ -363,7 +375,8 @@ export async function pushAndFindChange(input: PushFindInput): Promise<PushResul
       }
       const reachable = await git(['-C', bare, 'cat-file', '-e', `${commit}^{commit}`], { signal }).then(() => true, () => false)
       if (!reachable) throw new Error(`Commit ${short(commit)} is not on a branch of the ticket worktree; commit it on the ticket branch first`)
-      await validateCommit({ repo: bare, commit, target: 'refs/heads/target', targetBranch, emails: input.emails, worktree: input.worktree, git, signal })
+      const details = await validateCommit({ repo: bare, commit, target: 'refs/heads/target', targetBranch, emails: input.emails, worktree: input.worktree, git, signal })
+      targetMoved = details.parent !== targetTip
       if (reused) return
       await git(['-C', bare, 'update-ref', 'refs/heads/work', commit], { signal })
       const refspec = `refs/heads/work:refs/for/${targetBranch}%topic=${encodeURIComponent(topic)}`
@@ -376,7 +389,8 @@ export async function pushAndFindChange(input: PushFindInput): Promise<PushResul
     if (reused) {
       const patchset = existing?.patchset
       if (patchset == null) throw new Error(`Gerrit did not report the current patchset of change ${existing!.number}`)
-      return { change: existing!.number, url: pageOf(account, project, existing!.number), patchset, reused: true, pushed: false }
+      return { change: existing!.number, url: pageOf(account, project, existing!.number), patchset, reused: true, pushed: false,
+        ...targetMoved ? { target_moved: true as const } : {} }
     }
     const found = await findChangeByChangeId(http, project, changeId)
     if (!found) throw new Error(`Gerrit accepted the push of ${short(commit)} but no change with Change-Id ${changeId} was found in ${project}`)
@@ -389,7 +403,8 @@ export async function pushAndFindChange(input: PushFindInput): Promise<PushResul
       throw new Error(`Change ${found.number} now points at ${found.commit ? short(found.commit) : 'no commit'}, not the pushed commit ${short(commit)}; a later push may have replaced it`)
     }
     if (found.patchset == null) throw new Error(`Gerrit did not report the patchset of change ${found.number}`)
-    return { change: found.number, url: pageOf(account, project, found.number), patchset: found.patchset, reused: false, pushed: true }
+    return { change: found.number, url: pageOf(account, project, found.number), patchset: found.patchset, reused: false, pushed: true,
+      ...targetMoved ? { target_moved: true as const } : {} }
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -414,15 +429,20 @@ export interface UploadChangeInput {
   fetchTimeoutMs?: number
   /** The requirement group's name, for the shared topic of its tickets; the ticket's short name when absent. */
   groupName?: string
+  /** The ticket repository's persistent mirror: its target ref is refreshed so the worker can rebase. */
+  mirror?: string
 }
-export interface UploadChangeOutput { change_number: number; url: string; patchset: number; reused: boolean }
+export interface UploadChangeOutput { change_number: number; url: string; patchset: number; reused: boolean; target_moved?: true }
 
 /**
  * Uploads the ticket's single commit to Gerrit and records the change in `KV.gerrit.upload(ticketId, repoId)`, returning its
  * number, URL and patchset. Refuses an ended ticket, a context ticket, an answer ticket and a non-Gerrit repository; the
- * topic is the requirement group's name when the ticket belongs to one, else the ticket's short name. A recorded ticket
- * uploads a new patchset to its recorded change; a new ticket creates one change. An upload of the commit already at the
- * change's current revision is reused without pushing.
+ * target branch is the ticket's `execution.targetBranch`, else the repository's configured `targetBranch`, else its
+ * default branch. The topic is the requirement group's name when the ticket belongs to one, else the ticket's short name.
+ * A recorded ticket uploads a new patchset to its recorded change; a new ticket creates one change. An upload of the
+ * commit already at the change's current revision is reused without pushing. When the target branch advanced since the
+ * commit's base, the result also carries `target_moved: true` and the host has refreshed the mirror's target branch so
+ * the worker can fetch, rebase and upload a new patchset.
  * @throws Error with a clear message; the Gerrit change is verified before it is recorded.
  */
 export async function uploadGerritChange(input: UploadChangeInput): Promise<UploadChangeOutput> {
@@ -435,17 +455,18 @@ export async function uploadGerritChange(input: UploadChangeInput): Promise<Uplo
   if (repo.forge !== 'gerrit') throw new Error(`Repository ${repo.id} is not a Gerrit repository`)
   const directory = ticket.execution?.directory
   if (!directory) throw new Error('This ticket has no execution directory yet')
-  const targetBranch = repo.defaultBranch
-  if (!targetBranch) throw new Error(`The default branch of ${repo.project} is unknown; setup did not resolve it`)
+  const targetBranch = assertGerritTargetBranch(gerritTargetBranch(repo, ticket.execution?.targetBranch), repo.project)
   const topic = uploadTopic(ticket, input.groupName)
   if (!topic) throw new Error('This ticket has no short name to set the change topic')
   const emails = unique([account.email, ...account.emails])
   const record = state.get(KV.gerrit.upload(ticket.id, repo.id))
   const changed = await ensureChangeId({ directory, ...record ? { expected: { changeId: record.changeId, change: record.change } } : {}, git, signal })
   const pushed = await pushAndFindChange({ account, repo, targetBranch, topic, commit: changed.commit, changeId: changed.changeId,
-    worktree: { directory, ticketNames: ticketBranches(ticket).names }, emails, record, http, git, signal, ...input.fetchTimeoutMs ? { fetchTimeoutMs: input.fetchTimeoutMs } : {} })
+    worktree: { directory, ticketNames: ticketBranches(ticket).names }, emails, record, http, git, signal,
+    ...input.mirror ? { mirror: input.mirror } : {}, ...input.fetchTimeoutMs ? { fetchTimeoutMs: input.fetchTimeoutMs } : {} })
   const next: GerritUploadRecord = { ticketId: ticket.id, repoId: repo.id, project: repo.project, change: pushed.change,
     changeId: changed.changeId, patchset: pushed.patchset, at: new Date().toISOString(), url: pushed.url }
   state.set(KV.gerrit.upload(ticket.id, repo.id), next)
-  return { change_number: pushed.change, url: pushed.url, patchset: pushed.patchset, reused: pushed.reused }
+  return { change_number: pushed.change, url: pushed.url, patchset: pushed.patchset, reused: pushed.reused,
+    ...pushed.target_moved ? { target_moved: true as const } : {} }
 }

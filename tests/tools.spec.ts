@@ -142,6 +142,23 @@ it('answers every routing tool in one shape: the decision it recorded, why, and 
   expect(TICKET_STATES).toContain(stopped.ticket.state)
 })
 
+it('keeps a target branch an accept names on the ticket execution, and refuses an overlong one alone', async () => {
+  const request = feishu('5', '@bot 提交到 feat/i18n')
+  h.runtime.receive(request)
+  await h.runtime.idle()
+  const result = await h.runTool(h.runtime.masterId, 'orchestrator_route', { decisions: [
+    { kind: 'accept', trigger_id: request.id, title: 'Fix on feat/i18n', worktree_name: 'fix-target', acknowledgement: '收到，提交到 feat/i18n。', target_branch: 'feat/i18n' }] })
+  const accepted = (result.results as { ticket: { ticket_id: string } }[])[0]!.ticket
+  expect(h.runtime.store.tickets.get(accepted.ticket_id)!.execution).toMatchObject({ targetBranch: 'feat/i18n' })
+  // A branch name over the 200-character limit refuses only that item.
+  const other = feishu('6', '@bot 另一个请求')
+  h.runtime.receive(other)
+  await h.runtime.idle()
+  const refused = await h.runTool(h.runtime.masterId, 'orchestrator_route', { decisions: [
+    { kind: 'accept', trigger_id: other.id, title: 'Long branch', worktree_name: 'fix-long', acknowledgement: '收到。', target_branch: 'x'.repeat(201) }] })
+  expect(refused.results).toEqual([expect.objectContaining({ trigger_id: other.id, kind: 'accept', refused: expect.stringContaining('target_branch:') })])
+})
+
 it('routes several triggers in one call, in order, and answers a refused or failed item without undoing the others', async () => {
   const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
   const thanks = feishu('2', '@bot 谢谢'), request = feishu('3', '@bot 另一个问题'), other = feishu('4', '@bot 顺便看看这个'), more = feishu('6', '@bot 还有这个')

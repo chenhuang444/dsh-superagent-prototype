@@ -155,6 +155,18 @@ describe('companion repositories', () => {
     expect(deployment.repos[2]).not.toHaveProperty('description')
     expect(deployment.repository).toBe('acme/widgets')
   })
+  it('resolves an optional target branch for the primary project and companions, omitting it when empty', async () => {
+    const { deployment } = await resolve(repoAnswers(), { targetBranch: 'feat/i18n',
+      repos: [{ id: 'web', project: 'acme/web', targetBranch: 'feat/web' }, { id: 'proto', project: 'proto', targetBranch: '  ' }] })
+    expect(deployment.repos.map(repo => [repo.id, repo.defaultBranch, repo.targetBranch])).toEqual([
+      ['main', 'main', 'feat/i18n'], ['web', 'develop', 'feat/web'], ['proto', 'master', undefined]])
+    expect(deployment.repos[2]).not.toHaveProperty('targetBranch')
+    const plain = await resolve(repoAnswers(), { repos: [{ id: 'web', project: 'acme/web' }] })
+    expect(plain.deployment.repos[0]).not.toHaveProperty('targetBranch')
+    // Branch names the host cannot use are refused by the configuration schema before any Gerrit call.
+    await expect(resolve(repoAnswers(), { targetBranch: 'bad branch' })).rejects.toThrow('a branch name such as feat/i18n')
+    await expect(resolve(repoAnswers(), { repos: [{ id: 'web', project: 'acme/web', targetBranch: '..' }] })).rejects.toThrow('a branch name such as feat/i18n')
+  })
   it('falls back to master when a project\'s HEAD cannot be read, and refuses a HEAD ref that is not a branch', async () => {
     const fallback = await resolve({ 'projects/acme%2Fwidgets/HEAD': undefined })
     expect(fallback.deployment.repos[0]!.defaultBranch).toBe('master')
@@ -240,7 +252,7 @@ describe('forge registration and worker environment', () => {
   it('registers the Gerrit forge with its review parameter, resources, reads and skill', () => {
     expect(forgeOf('gerrit')).toBe(gerritForge)
     expect(gerritForge).toMatchObject({ kind: 'gerrit', source: 'gerrit',
-      setupFields: ['url', 'project', 'credential', 'ca', 'identity', 'trigger', 'repos'], skill: 'gerrit',
+      setupFields: ['url', 'project', 'credential', 'ca', 'identity', 'trigger', 'targetBranch', 'repos'], skill: 'gerrit',
       resource: { prefix: 'gerrit/' }, review: { param: { name: 'change_number' } } })
     expect(gerritForge.review.param.describe({ kind: 'gerrit', login: 'agent-bot', email: '', repository: '', web: '' })).toContain('agent-bot')
     expect(gerritForge.threadExample).toBe('gerrit:<number>')

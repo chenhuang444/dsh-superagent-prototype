@@ -116,21 +116,26 @@ export const GitlabAccountsSchema = z.object({
  * `personal`, the operator's own account, whose notes the agent tells apart from the operator's by a marker it adds.
  */
 export type GitlabIdentityKind = z.infer<typeof GitlabAccountsSchema>['identity']
+/** A configured Gerrit target branch: a git branch name such as `feat/i18n`, without whitespace or ref syntax. */
+export const GERRIT_BRANCH_NAME = /^(?![-./])(?!.*(?:\.\.|\/\/|@\{|\.lock(?:$|\/)))[A-Za-z0-9._/-]+(?<![-./])$/
 /**
  * A companion repository of the Gerrit Source's `repos` list: its stable routing id, the Gerrit project, what it holds for
- * assessments choosing repositories, and optional prepare/cleanup commands that override the global ones.
+ * assessments choosing repositories, optional prepare/cleanup commands that override the global ones, and the branch its
+ * changes target when different from its default branch.
  */
 export const GerritRepoConfigSchema = z.object({
   id: z.string().trim().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a lowercase id of letters, digits and -, starting with a letter'),
   project: z.string().trim().regex(/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/, 'project name, optionally group/name'),
   description: z.string().trim().max(LIMITS.repoDescription).optional(),
+  targetBranch: z.string().trim().max(200).refine(value => value === '' || GERRIT_BRANCH_NAME.test(value), 'a branch name such as feat/i18n').optional(),
   prepare: z.string().max(LIMITS.prepareCommand).optional(),
   cleanup: z.string().max(LIMITS.prepareCommand).optional(),
 })
 export type GerritRepoConfig = z.infer<typeof GerritRepoConfigSchema>
 /**
  * The Gerrit Source's configuration that setup reads: the server's address (`https://host[:port]`, no path), the primary
- * project, the netrc credential file, an optional CA file, who acts (a service account or the operator), and companion projects.
+ * project, the netrc credential file, an optional CA file, who acts (a service account or the operator), the primary
+ * project's target branch when different from its default branch, and companion projects.
  */
 export const GerritAccountsSchema = z.object({
   url: z.string().trim().regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?)?$/, 'https://host[:port], without a path or trailing slash').default(''),
@@ -139,6 +144,7 @@ export const GerritAccountsSchema = z.object({
   ca: z.string().trim().default(''),
   identity: z.enum(['dedicated', 'personal']).default('dedicated'),
   trigger: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, 'a word of letters, digits, _ and -').default('agent'),
+  targetBranch: z.string().trim().max(200).refine(value => value === '' || GERRIT_BRANCH_NAME.test(value), 'a branch name such as feat/i18n').default(''),
   repos: z.array(GerritRepoConfigSchema).max(LIMITS.repos).default([]),
 })
 export type GerritIdentityKind = z.infer<typeof GerritAccountsSchema>['identity']
@@ -205,6 +211,8 @@ export interface RepoAccount {
   projectId?: number
   /** The repository's default branch, when setup learned it. */
   defaultBranch?: string
+  /** For Gerrit: the branch new changes target, when the Source configures one different from `defaultBranch`. */
+  targetBranch?: string
   /** The forge's web address, such as `https://github.com` or the GitLab server's URL. */
   web: string
   /** What the repository holds, for assessments choosing repositories. */

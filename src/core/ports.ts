@@ -43,11 +43,12 @@ export type AssessmentOutcome =
   /**
    * An accept: `rules` the assessment matched, `name` the ticket's requested short name, `note` a routing note for its worker,
    * `tier` the Executor model tier the requester asked for, `repos` the repositories the work spans (one ticket per
-   * repository; more than one creates a requirement group, omitted means the primary repository alone), and `answer` when
-   * only answer rules matched, so the ticket researches and answers without changing code.
+   * repository; more than one creates a requirement group, omitted means the primary repository alone), `targetBranch` the
+   * branch the requester explicitly named for the change (Gerrit; omitted uses the repository's target or default branch),
+   * and `answer` when only answer rules matched, so the ticket researches and answers without changing code.
    */
   | { kind: 'accept'; title: string; scope: string; reason: string | Reason; acknowledgement?: string; rules?: string[]; audit?: Record<string, unknown>;
-    name?: string; note?: string; tier?: string; repos?: RepoTarget[]; answer?: true }
+    name?: string; note?: string; tier?: string; repos?: RepoTarget[]; targetBranch?: string; answer?: true }
   | { kind: 'stop'; ticketId: string; reason: string | Reason; audit?: Record<string, unknown> }
 
 /** Semantic judgement. `request` queues the assessment, idempotently per `evalId`; the outcome returns through `Engine.decide`. */

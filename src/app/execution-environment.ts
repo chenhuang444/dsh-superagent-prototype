@@ -41,6 +41,8 @@ export interface EnvironmentTicket {
   role?: RepoRole
   /** The group the ticket belongs to, when it belongs to one. */
   group?: { id: string; name: string; directory: string }
+  /** The branch the requester explicitly named for the ticket's change (Gerrit); absent means the repository target. */
+  targetBranch?: string
 }
 
 export const executionRoot = (settings: Settings, stateDir: string): string => settings.executor.directory || join(stateDir, 'work')
@@ -78,7 +80,7 @@ export function environmentOf(input: { deployment: Deployment; sources: SourceRe
   for (const { kind, environment, config } of sources.environments(settings)) {
     const values = environment.values({ deployment, config, ...trigger ? { trigger } : {},
       ...ticket ? { repo: repo!, ticket: { repoId: repo!.id, role: role as RepoRole, name: ticket.name,
-        ...group ? { groupId: group.id, groupName: group.name } : {} } } : {} })
+        ...group ? { groupId: group.id, groupName: group.name } : {}, ...ticket.targetBranch ? { targetBranch: ticket.targetBranch } : {} } } : {} })
     // A forge Source's variables are that forge's: they are emitted for tickets of its own repositories, and for the
     // deployment-wide environment only for the primary forge, so GitLab values never leak into a Gerrit ticket or the reverse.
     const forgeKind = (FORGE_KINDS as readonly string[]).includes(kind.kind)
@@ -97,6 +99,7 @@ export function ticketEnvironment(input: { deployment: Deployment; sources: Sour
   const { ticket, trigger, group, ...rest } = input
   const values: EnvironmentTicket = { id: ticket.id, name: ticket.execution?.name ?? '', directory: ticket.execution?.directory ?? '',
     repoId: ticketRepoId(ticket), role: ticketRepoRole(ticket),
+    ...ticket.execution?.targetBranch ? { targetBranch: ticket.execution.targetBranch } : {},
     ...ticket.groupId ? { group: group ?? { id: ticket.groupId, name: '', directory: '' } } : {} }
   return environmentOf({ ...rest, ticket: values, ...trigger ? { trigger } : {} })
 }

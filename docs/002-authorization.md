@@ -56,6 +56,13 @@ An accept over more than one repository creates a requirement group, with one Ti
 - The declared list is authoritative. The host adds no repository beyond the source-repository rule, and a single normalized repository creates an ordinary Ticket of role `change`, not a Group.
 - Each Ticket of a Group is created by the same accept Decision, under a Mandate with that accept's scope, matched rules and strength, and is further limited by its own repository and role. The Decision records `ticketId` (the primary Ticket), `ticketIds` and `groupId`.
 
+### Choosing a target branch
+
+- On Gerrit, an accept may declare `target_branch`: the branch its changes target. The main Session sets it only when the requester explicitly named the branch (for example “submit to feat/i18n” or “base it on feat/i18n”), and otherwise omits it, so the repository's configured target branch or its default branch applies. The main Session does not choose a target branch from context or preference.
+- When set, `target_branch` applies to every repository of the accept, but only Gerrit repositories use it: a GitLab Ticket keeps its merge request target branch as before.
+- Each Ticket records the branch as `Execution.targetBranch` and a Gerrit worker sees it as `DSH_SUPERAGENT_GERRIT_TARGET_BRANCH`. The target branch is the host's choice for the Ticket: the worker does not choose or switch it, bases its commit on it, and reports `blocked` if the requirement conflicts with it.
+- `gerrit_upload` uploads the Ticket's commit to that branch and returns `target_moved: true` when the branch advanced since the commit's base; the worker then fetches the refreshed target, rebases keeping its Change-Id and uploads a new patchset before reporting ready. Several Tickets or agents may upload to the same branch; the host neither serializes those uploads nor rebases for the worker.
+
 ### Primary and peer Tickets
 
 - The first Ticket of a Group is primary. It owns the source Threads: it acknowledges the request once and its Executor decides human follow-ups there.
@@ -158,7 +165,7 @@ Some Sources have no bot account of their own, so the agent acts under the opera
 
 The main Session routes explicit candidates with `orchestrator_route`. One call can contain several accept, attach, stop or ignore decisions. Each item is processed independently: a refused item or a missing field does not prevent the others from running.
 
-On a multi-repository deployment, an accept item, or an accept the assessment records with `orchestrator_eval_decide`, may declare `repos: [{ repo_id, role? }]`. The host normalizes the declaration against the repository catalog and the Trigger's source repository as described under Requirement groups and repository roles; a refused declaration refuses that route item, and an assessment's accept records no Decision and creates no Ticket. An accept over several repositories creates the Group and its Tickets in one Decision, with one acknowledgement from the primary Ticket.
+On a multi-repository deployment, an accept item, or an accept the assessment records with `orchestrator_eval_decide`, may declare `repos: [{ repo_id, role? }]`. The host normalizes the declaration against the repository catalog and the Trigger's source repository as described under Requirement groups and repository roles; a refused declaration refuses that route item, and an assessment's accept records no Decision and creates no Ticket. An accept over several repositories creates the Group and its Tickets in one Decision, with one acknowledgement from the primary Ticket. On a Gerrit repository, an accept item or assessment may also declare `target_branch` when the requester explicitly named the branch, as [Choosing a target branch](#choosing-a-target-branch) describes; every Ticket of the accept records it.
 
 An inferred candidate normally needs a full assessment. There is one shortcut: if its card clearly touches no enabled rule that applies to its Source, such as plain chat or unrelated discussion, the main Session may ignore it directly. The Decision records `ignoredFromCard` to distinguish this from a rule assessment. The main Session reads the enabled rules in its Policy prompt section, and `orchestrator_eval` names in `rules` the enabled rules that apply to the candidate's Source.
 

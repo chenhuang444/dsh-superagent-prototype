@@ -70,6 +70,7 @@ const RouteItemSchema = z.object({
   acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
   executor_tier: z.string().nullish().describe(`accept: ${TIER_DESCRIPTION}`),
+  target_branch: z.string().nullish().describe('accept on a Gerrit repository: the target branch the requester explicitly named; omit otherwise.'),
   repos: RequestedReposSchema.nullish().describe('accept: the repositories the work spans, primary first, each as a change (edits it and opens its review) or context (reads it for reference) repository; only for a multi-repository deployment, omit for a single-repository request.'),
   reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it.'),
 }).strict()
@@ -84,6 +85,7 @@ const FIELDS: Record<Field, { check: z.ZodType; reads: readonly Kind[]; needs: r
   acknowledgement: { check: AcknowledgementSchema, reads: ['accept'], needs: ['accept'] },
   note: { check: RoutingNoteSchema, reads: ['accept', 'attach'], needs: [] },
   executor_tier: { check: z.string(), reads: ['accept'], needs: [] },
+  target_branch: { check: z.string().max(200), reads: ['accept'], needs: [] },
   repos: { check: ReposSchema, reads: ['accept'], needs: [] },
   reason: { check: z.string().max(500), reads: ['ignore', 'stop'], needs: ['ignore'] },
 }
@@ -132,6 +134,7 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
       const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
         acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, repos,
+        ...item.target_branch?.trim() ? { targetBranch: item.target_branch.trim() } : {},
         ...item.executor_tier?.trim() ? { tier: item.executor_tier.trim() } : {} })
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }

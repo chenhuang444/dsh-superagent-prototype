@@ -10,7 +10,7 @@ import { SourceRegistry } from '../src/sources/registry.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { AGENT, ALICE, agentAccount, CHANGE_URL, change, comment, commentsOf, execution, gerritApi, gerritHost, GERRIT_URL, message, personalGerrit, refused,
-  testGerrit, testGerritDeployment, testMixedGerritDeployment, testMultiRepoGerritDeployment, ticket, user, webChange } from './fixtures/gerrit.ts'
+  testGerrit, testGerritDeployment, testGerritRepo, testMixedGerritDeployment, testMultiRepoGerritDeployment, ticket, user, webChange } from './fixtures/gerrit.ts'
 import { testDeployment, testGitlabDeployment } from './fixtures/deployment.ts'
 import type { GerritHost } from './fixtures/gerrit.ts'
 
@@ -665,16 +665,27 @@ describe('policy, find, facts and environment', () => {
     const webTrigger = changeMessageTrigger(message('m2', ALICE, '@agent-bot web fix'), changeRef({ id: 'web', project: 'acme/web' }, 7, GERRIT_URL), AGENT)!
     const config = gerritKind.schema.parse({})
     const values = (input: Omit<Parameters<NonNullable<typeof gerritKind.environment>['values']>[0], 'config'>) => gerritKind.environment!.values({ ...input, config })
-    const blank = { DSH_SUPERAGENT_GERRIT_URL: '', DSH_SUPERAGENT_GERRIT_PROJECT: '', DSH_SUPERAGENT_GERRIT_ACCOUNT: '',
+    const blank = { DSH_SUPERAGENT_GERRIT_URL: '', DSH_SUPERAGENT_GERRIT_PROJECT: '', DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: '', DSH_SUPERAGENT_GERRIT_ACCOUNT: '',
       DSH_SUPERAGENT_GERRIT_IDENTITY: '', DSH_SUPERAGENT_GERRIT_TRIGGER: '', DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL: '', DSH_SUPERAGENT_GERRIT_CHANGE: '',
       DSH_SUPERAGENT_GERRIT_CHANGE_URL: '', DSH_SUPERAGENT_GERRIT_TOPIC: '', DSH_SUPERAGENT_GERRIT_MIRROR: '' }
     expect(gerritKind.environment!.variables.map(item => item.key)).toEqual(Object.keys(blank))
-    // A ticket in the primary repository gets its project, source change and topic (its short name without a group).
+    // A ticket in the primary repository gets its project, target branch, source change and topic (its short name without a group).
     expect(values({ deployment, trigger, repo: deployment.repos[0], ticket: { repoId: 'main', role: 'change', name: 'fix-margin' } })).toEqual({
-      DSH_SUPERAGENT_GERRIT_URL: GERRIT_URL, DSH_SUPERAGENT_GERRIT_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GERRIT_ACCOUNT: 'agent-bot',
-      DSH_SUPERAGENT_GERRIT_IDENTITY: 'dedicated', DSH_SUPERAGENT_GERRIT_TRIGGER: '', DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL: 'agent-bot@example.com',
-      DSH_SUPERAGENT_GERRIT_CHANGE: '12', DSH_SUPERAGENT_GERRIT_CHANGE_URL: CHANGE_URL, DSH_SUPERAGENT_GERRIT_TOPIC: 'fix-margin',
+      DSH_SUPERAGENT_GERRIT_URL: GERRIT_URL, DSH_SUPERAGENT_GERRIT_PROJECT: 'acme/widgets', DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: 'main',
+      DSH_SUPERAGENT_GERRIT_ACCOUNT: 'agent-bot', DSH_SUPERAGENT_GERRIT_IDENTITY: 'dedicated', DSH_SUPERAGENT_GERRIT_TRIGGER: '',
+      DSH_SUPERAGENT_GERRIT_COMMIT_EMAIL: 'agent-bot@example.com', DSH_SUPERAGENT_GERRIT_CHANGE: '12',
+      DSH_SUPERAGENT_GERRIT_CHANGE_URL: CHANGE_URL, DSH_SUPERAGENT_GERRIT_TOPIC: 'fix-margin',
       DSH_SUPERAGENT_GERRIT_MIRROR: gerritMirrorPath(deployment.stateDir, 'main') })
+    // A repository target branch, then a ticket's explicit target_branch, override the default branch.
+    const targeted = testMultiRepoGerritDeployment({ repos: [testGerritRepo('main', 'acme/widgets', { targetBranch: 'feat/i18n' }),
+      testGerritRepo('web', 'acme/web')] })
+    expect(values({ deployment: targeted, trigger, repo: targeted.repos[0], ticket: { repoId: 'main', role: 'change', name: 'fix-margin' } }))
+      .toMatchObject({ DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: 'feat/i18n' })
+    expect(values({ deployment: targeted, trigger, repo: targeted.repos[0],
+      ticket: { repoId: 'main', role: 'change', name: 'fix-margin', targetBranch: 'release/2.0' } }))
+      .toMatchObject({ DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: 'release/2.0' })
+    expect(values({ deployment: targeted, trigger: webTrigger, repo: targeted.repos[1], ticket: { repoId: 'web', role: 'change', name: 'fix-web' } }))
+      .toMatchObject({ DSH_SUPERAGENT_GERRIT_TARGET_BRANCH: 'main' })
     // A group ticket's topic is the group's name; a personal deployment also fills the trigger word.
     const personal = testMultiRepoGerritDeployment({ gerrit: testGerrit({ identity: 'personal', login: 'alice', trigger: 'agent', email: 'alice@example.com',
       emails: ['alice@example.com'] }) })
