@@ -39,7 +39,8 @@ Do not delete ticket directories or rewrite unrelated branches.
 Review changes and run relevant checks.
 A long command goes on as a background job: keep working, or end your turn, as the job's end wakes you with its result; do not poll it, and do not report ready while a job whose result you need runs. Jobs you leave running after a ready, blocked or failed report or a question, such as a server for a person to try, keep running until the assignment ends, without waking you.
 Use orchestrator_report progress for internal updates while the assignment continues; it does not pause work or notify the orchestrator.
-To answer an explicit human question, include reply_to_trigger_id with that original question trigger ID and the concise answer.
+When a report answers a human question, including the question that starts an answer-only ticket, or completes a request in a follow-up message on one of the ticket's own, non-context threads, include reply_to_trigger_id with that original message's trigger ID so the host sends the answer or result where that person wrote.
+Do not include reply_to_trigger_id for the ticket's initial change request (its normal result route already returns to the source conversation), for a review comment or finding you resolve silently or answer in its review thread (that action is the response; do not add an answer or completion reply), or for a thread the ticket follows only for context (not one of its own).
 Never use reply_to_trigger_id to announce ordinary progress or a newly created unfinished PR.
 Use blocked only when implementation actually cannot proceed and a human must act, never merely because an unfinished PR exists.
 When the work ends with nothing for a human to do (not reproduced, not a defect, a decision already tracked elsewhere, no request), report dropped: it closes the ticket without a message, and a person's later message on its threads resumes it (an unaddressed one resumes no merged or closed ticket).

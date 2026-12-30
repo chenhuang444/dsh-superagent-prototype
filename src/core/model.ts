@@ -357,7 +357,7 @@ export interface Ticket {
    * `Tickets.unfinished`), and then its next `ready` or `dropped` report ends it.
    */
   follows?: Follow[]
-  /** People's questions the worker answered, whose answers the main Session may send. */
+  /** People's messages a worker reported answering or completing, whose answers or results the main Session may send there. */
   answers?: string[]
   createdAt: string
   updatedAt: string

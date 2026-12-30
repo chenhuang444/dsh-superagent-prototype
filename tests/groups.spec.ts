@@ -336,4 +336,18 @@ describe('the group result reply', () => {
     expect(h.outbox.filter(message => message.kind === 'reply')).toEqual([{ id: key('reply', decision.ticketId!, 'Done'),
       channel: trigger('1').channel, text: 'Done', kind: 'reply', ticketId: decision.ticketId }])
   })
+
+  it('keeps a group result on the primary source conversation even when it names an authorized follow-up trigger', () => {
+    const h = harness()
+    const decision = accept(h, [target('web'), target('proto')])
+    const [webId, protoId] = idsOf(decision)
+    const followUp = trigger('2', { threads: [{ source: 'chat', id: 't2' }], channel: { source: 'chat', thread: 't2', address: { message: '2' } } })
+    h.engine.receive(followUp); h.pump(); h.engine.attach(webId, '2'); h.settle()
+    h.engine.report(webId, { state: 'ready', summary: 'Web ready', answers: '2' })
+    h.engine.report(protoId, { state: 'ready', summary: 'Proto ready' })
+    expect(h.engine.reply({ purpose: 'result', ticketId: webId, triggerId: '2', text: 'All done' })).toMatchObject({ status: 'pending' })
+    expect(h.outbox.filter(message => message.kind === 'reply').at(-1)).toMatchObject({ channel: trigger('1').channel, text: 'All done' })
+    // A group result never redirects or consumes a worker's follow-up permission.
+    expect(h.repo.tickets.get(webId)!.answers).toEqual(['2'])
+  })
 })

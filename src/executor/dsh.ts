@@ -103,10 +103,10 @@ export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: 
  */
 export function mandateInstructions(mandate: Pick<Mandate, 'strength' | 'answer'>): string {
   if (mandate.answer) return 'This ticket answers a question: research it and answer, without changing code. Read code, history, documents and '
-    + 'the thread, and run read-only commands; edit, commit, push or open no change request. When the answer is ready, report ready with '
-    + 'reply_to_trigger_id naming the question, then the ticket ends. A later request for a deeper or other analysis stays within it; '
-    + 'hand back a request to implement or change something with orchestrator_trigger_handback, unacknowledged, so it can start as its '
-    + 'own ticket, with the model its requester names.'
+    + 'the thread, and run read-only commands; edit, commit, push or open no change request. When the answer is ready, report ready; include '
+    + 'reply_to_trigger_id naming the message it answers, unless you answered it directly in its review thread. The ticket then ends. A later '
+    + 'request for a deeper or other analysis stays within it; hand back a request to implement or change something with '
+    + 'orchestrator_trigger_handback, unacknowledged, so it can start as its own ticket, with the model its requester names.'
   return mandate.strength === 'inferred' ? 'This ticket has limited proactive authorization. Independently verify that it is a small change '
     + 'internal to one module within the accepted rule scope. If it requires public-interface or behavior changes, new interaction, product '
     + 'decisions or clarification, stop and report dropped; do not expand scope.' : ''

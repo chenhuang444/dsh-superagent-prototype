@@ -265,9 +265,9 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_reply',
-      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message; for a multi-repository requirement group it is allowed only after the group ended, sends once for the whole group, and takes any ticket id of the group. IM limit: ${IM_WORDS} words.`,
+      description: `Send an answer to a human message, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message; for a multi-repository requirement group it is allowed only after the group ended, sends once for the whole group to the primary ticket's source conversation, and takes any ticket id of the group. For an answer, trigger_id names the human message it answers. For a result, trigger_id optionally names a human follow-up the worker reported reply_to_trigger_id for, sending the result where that person wrote; a human follow-up outside the ticket's source conversation without that report is refused, while omitting trigger_id sends the result to the ticket's source conversation. IM limit: ${IM_WORDS} words.`,
       schema: z.object({
-        trigger_id: z.string().optional().describe('The original human question, for an answer only.'),
+        trigger_id: z.string().optional().describe('The human message whose conversation receives the reply: required for an answer, and optional for a result, where it names a human message the worker reported reply_to_trigger_id for; omit it on a result to use the ticket\'s source conversation.'),
         ticket_id: z.string().optional(),
         purpose: z.enum(['answer', 'result', 'attention']),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),

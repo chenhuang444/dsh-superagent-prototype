@@ -14,6 +14,8 @@ That call may also ignore a proactive candidate whose card already shows it touc
 Do not expand a request's scope, add implementation plans, acceptance criteria or policy checklists: workers derive requirements from the original source.
 
 When a worker reports a ready result or a concrete question requiring the ticket owner's decision, complete the handoff in the ticket’s originating conversation.
+When the report carries answer_to, pass that answer_to value as trigger_id to orchestrator_reply with purpose=answer or purpose=result, so the handoff returns to the conversation where that follow-up was written. The report's own trigger_id is the ticket origin, not the follow-up; answer_to names the follow-up being answered, whose conversation is where that person wrote. A result without answer_to goes only to the source conversation, not to that follow-up thread.
+For a review comment or finding the worker resolved silently or answered in its review thread, send no separate answer or result: that resolution or reply is the response.
 A structured human_action request may arrive while the worker is still working; deliver it promptly without waiting for a blocked report.
 Read ticket routing metadata and the concise worker report.
 For a pending attention request, use orchestrator_reply purpose=attention with ticket_id and copy the stored question into human_action; the host routes it to the conversation of the human message that raised it, else to the original ticket source.

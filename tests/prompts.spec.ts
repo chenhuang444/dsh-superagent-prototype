@@ -270,3 +270,23 @@ describe('overrides of built-in parts', () => {
     })
   })
 })
+
+it('routes an answer or a follow-up result back to the conversation the worker reported', () => {
+  // The worker reports reply_to_trigger_id for a human question or own-thread follow-up; the result redirect needs that report, and review findings stay silent.
+  expect(guides.replies).toContain('answer must reference an original human message.')
+  expect(guides.replies).toContain('A result without trigger_id goes to the ticket\'s source conversation.')
+  expect(guides.replies).toContain('another conversation without that report is refused (notDestination)')
+  expect(guides.replies).toContain('a result with trigger_id requires the same report for that message')
+  expect(guides.replies).toContain('a later update needs a new follow-up message or goes to the ticket\'s source conversation')
+  expect(guides.replies).toContain('Resolving a review comment or finding silently, or answering it in its review thread, is the response')
+  expect(guides.replies).toContain('receives its answer or result where that person wrote when the worker reported reply_to_trigger_id for it and the main Session passes that trigger_id')
+  expect(guides.work).toContain('completes a request in a follow-up message on one of the ticket\'s own, non-context threads')
+  expect(guides.work).toContain('including the question that starts an answer-only ticket')
+  expect(guides.work).toContain('Do not include reply_to_trigger_id for the ticket\'s initial change request')
+  expect(guides.work).toContain('for a review comment or finding you resolve silently or answer in its review thread')
+  expect(guides.work).toContain('for a thread the ticket follows only for context (not one of its own)')
+  expect(guides.dispatch).toContain('When the report carries answer_to, pass that answer_to value as trigger_id to orchestrator_reply with purpose=answer or purpose=result')
+  expect(guides.dispatch).toContain('The report\'s own trigger_id is the ticket origin, not the follow-up; answer_to names the follow-up being answered, whose conversation is where that person wrote.')
+  expect(guides.dispatch).toContain('A result without answer_to goes only to the source conversation, not to that follow-up thread.')
+  expect(guides.dispatch).toContain('For a review comment or finding the worker resolved silently or answered in its review thread, send no separate answer or result')
+})

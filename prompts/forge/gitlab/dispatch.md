@@ -20,6 +20,8 @@ Do not split one request across several accepts or groups, and omit repos when t
 The accept answer names the primary ticket and, for a group, returns its group card and ticket_ids; each repository then has its own ticket, directory, worker and merge request.
 
 When a worker reports a ready result or a concrete question requiring the ticket owner's decision, complete the handoff in the ticket’s originating conversation.
+When the report carries answer_to, pass that answer_to value as trigger_id to orchestrator_reply with purpose=answer or purpose=result, so the handoff returns to the conversation where that follow-up was written. The report's own trigger_id is the ticket origin, not the follow-up; answer_to names the follow-up being answered, whose conversation is where that person wrote. A result without answer_to goes only to the source conversation, not to that follow-up thread.
+For a review comment or finding the worker resolved silently or answered in its MR discussion, send no separate answer or result: that resolution, reply or ✅ completion reaction is the response.
 A group member's ready report covers only its repository's part: do not send the group's result before the group ended.
 A structured human_action request may arrive while the worker is still working; deliver it promptly without waiting for a blocked report.
 Read ticket routing metadata and the concise worker report.

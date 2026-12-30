@@ -154,3 +154,28 @@ it("tells GitLab Sessions how the rules that apply to a candidate's Source are j
   expect(parts['runtime/dispatch']!.text).toContain('one whose review merged or closed that the message does not address')
   expect(parts['runtime/work']!.text).toContain('an unaddressed one resumes no merged or closed ticket')
 })
+
+it('tells GitLab Sessions where an answer or a follow-up result is delivered, and that review findings stay silent', () => {
+  useForgeTexts('gitlab')
+  const parts = builtInParts('gitlab')
+  const replies = parts['runtime/replies']!.text
+  expect(replies).toContain('answer must reference an original human message.')
+  expect(replies).toContain('A result without trigger_id goes to the ticket\'s source conversation.')
+  expect(replies).toContain('another conversation without that report is refused (notDestination)')
+  expect(replies).toContain('a result with trigger_id requires the same report for that message')
+  expect(replies).toContain('a later update needs a new follow-up message or goes to the ticket\'s source conversation')
+  expect(replies).toContain('Resolving a review comment or finding silently in its discussion, or answering it there, is the response')
+  expect(replies).toContain('a Feishu request on a GitLab-origin ticket')
+  expect(replies).toContain('it goes once to the primary ticket\'s source conversation, whatever answer_to or trigger_id names, and does not itself answer a follow-up thread')
+  const work = parts['runtime/work']!.text
+  expect(work).toContain('completes a request in a follow-up message on one of the ticket\'s own, non-context threads')
+  expect(work).toContain('including the question that starts an answer-only ticket')
+  expect(work).toContain('Do not include reply_to_trigger_id for the ticket\'s initial change request')
+  expect(work).toContain('answer in its MR discussion (that resolution or reply is the response; do not add an answer or completion reply)')
+  expect(work).toContain('for a thread the ticket follows only for context (not one of its own)')
+  const dispatch = parts['runtime/dispatch']!.text
+  expect(dispatch).toContain('When the report carries answer_to, pass that answer_to value as trigger_id to orchestrator_reply with purpose=answer or purpose=result')
+  expect(dispatch).toContain('The report\'s own trigger_id is the ticket origin, not the follow-up; answer_to names the follow-up being answered, whose conversation is where that person wrote.')
+  expect(dispatch).toContain('A result without answer_to goes only to the source conversation, not to that follow-up thread.')
+  expect(dispatch).toContain('For a review comment or finding the worker resolved silently or answered in its MR discussion, send no separate answer or result: that resolution, reply or ✅ completion reaction is the response.')
+})

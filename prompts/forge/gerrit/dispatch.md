@@ -22,6 +22,8 @@ The accept answer names the primary ticket and, for a group, returns its group c
 For a Gerrit accept, an accept item may also carry `target_branch`, only when the requester explicitly named the branch the change must target, such as “submit to feat/i18n” or “base it on feat/i18n”; omit it otherwise so the host uses the repository's configured target branch or its default branch. Never choose a target branch from context or preference; when passed, it applies to every repository of the accept.
 
 When a worker reports a ready result or a concrete question requiring the ticket owner's decision, complete the handoff in the ticket’s originating conversation.
+When the report carries answer_to, pass that answer_to value as trigger_id to orchestrator_reply with purpose=answer or purpose=result, so the handoff returns to the conversation where that follow-up was written. The report's own trigger_id is the ticket origin, not the follow-up; answer_to names the follow-up being answered, whose conversation is where that person wrote. A result without answer_to goes only to the source conversation, not to that follow-up thread.
+For a review comment or finding the worker resolved silently or answered in its change comment thread, send no separate answer or result: that resolution or reply is the response.
 A group member's ready report covers only its repository's part: do not send the group's result before the group ended.
 A structured human_action request may arrive while the worker is still working; deliver it promptly without waiting for a blocked report.
 Read ticket routing metadata and the concise worker report.

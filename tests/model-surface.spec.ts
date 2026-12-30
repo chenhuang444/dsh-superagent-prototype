@@ -39,11 +39,14 @@ interface Skill { name: string; description: string; content: string }
  * The orchestrator limit was raised from 59,000 for multi-repository requirement groups: the main Session's route,
  * assessment, repository-read and reply descriptions gained the repository catalog fields (`repos`, `repo`), about 1.2k
  * characters. It was raised from 61,000 to 61,500 for the Gerrit target-branch accept field (`target_branch` in both the
- * assessment and route schemas, about 360 characters). Rule Sources and the merged/closed resume rules changed the shared
- * prompt texts without passing this limit, and a GitHub deployment's built-in prompts, skills and Executor tools are held
- * by tests/github-baseline.spec.ts.
+ * assessment and route schemas, about 360 characters). It is raised to 64,000 here, and the worker limit from 40,500 to
+ * 42,200, for reply destinations: a report may name the human follow-up it answers or completes (`reply_to_trigger_id`),
+ * and `orchestrator_reply`'s `trigger_id` and descriptions now say when a result goes where that person wrote instead of
+ * the ticket's source conversation, adding about 2.3k characters to the orchestrator's prompt and tools and 2.0k to a
+ * worker's. Rule Sources and the merged/closed resume rules changed the shared prompt texts without passing this limit,
+ * and a GitHub deployment's built-in prompts, skills and Executor tools are held by tests/github-baseline.spec.ts.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 61_500, worker: 40_500 }
+const BUDGET: Record<Role, number> = { orchestrator: 64_000, worker: 42_200 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'

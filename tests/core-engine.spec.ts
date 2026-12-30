@@ -1126,6 +1126,104 @@ describe('replies', () => {
     expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done' })).toMatchObject({ status: 'pending' })
     expect(h.outbox.at(-1)!.channel).toEqual(trigger('1').channel)
   })
+  it('sends a result where a human follow-up was written when the worker reported replying to it, and consumes that permission once', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    const followUp = trigger('2', { threads: [{ source: 'chat', id: 't2' }], channel: { source: 'chat', thread: 't2', address: { message: '2' } } })
+    h.engine.receive(followUp); h.pump(); h.engine.attach(ticketId, '2'); h.settle()
+    h.engine.report(ticketId, { state: 'ready', summary: 'Done', answers: '2' })
+    const sent = h.engine.reply({ purpose: 'result', ticketId, triggerId: '2', text: 'Done' })
+    expect(sent).toMatchObject({ id: key('reply', '2', 'Done'), status: 'pending', reused: false })
+    expect(h.outbox.at(-1)).toMatchObject({ channel: followUp.channel, text: 'Done', kind: 'reply', ticketId })
+    expect(h.repo.tickets.get(ticketId)!.answers).toEqual([])
+    // A transport retry reuses the same message after the permission was consumed.
+    expect(h.engine.reply({ purpose: 'result', ticketId, triggerId: '2', text: 'Done' })).toMatchObject({ id: sent.id, reused: true })
+    // A different reply after the permission was consumed may not be sent to that conversation again.
+    expect(() => h.engine.reply({ purpose: 'result', ticketId, triggerId: '2', text: 'Also done' })).toThrow(new UserError('notDestination'))
+  })
+  it('keeps results on the source conversation for its own thread and refuses another conversation the worker did not report', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    const followUp = trigger('2', { threads: [{ source: 'chat', id: 't2' }], channel: { source: 'chat', thread: 't2', address: { message: '2' } } })
+    h.engine.receive(followUp); h.pump(); h.engine.attach(ticketId, '2'); h.settle()
+    h.engine.followForContext(ticketId, { source: 'chat', id: 'ctx' })
+    const contextOnly = trigger('4', { threads: [{ source: 'chat', id: 'ctx' }], channel: { source: 'chat', thread: 'ctx', address: { message: '4' } } })
+    h.engine.receive(contextOnly); h.settle()
+    h.engine.receive(trigger('5', { human: false, threads: [{ source: 'chat', id: 't5' }],
+      channel: { source: 'chat', thread: 't5', address: { message: '5' } } }))
+    h.engine.receive(trigger('3')); h.settle()
+    // Readiness is checked before the destination, so an unfinished ticket reports not ready.
+    expect(() => h.engine.reply({ purpose: 'result', ticketId, triggerId: '2', text: 'x' })).toThrow(new UserError('notReady'))
+    h.engine.report(ticketId, { state: 'ready', summary: 'Done' })
+    // A follow-up on another conversation the worker did not report replying to is refused rather than silently sent to the source.
+    expect(() => h.engine.reply({ purpose: 'result', ticketId, triggerId: '2', text: 'x' })).toThrow(new UserError('notDestination'))
+    expect(() => h.engine.reply({ purpose: 'result', ticketId, triggerId: '4', text: 'x' })).toThrow(new UserError('notDestination'))
+    expect(() => h.engine.reply({ purpose: 'result', ticketId, triggerId: '5', text: 'x' })).toThrow(new UserError('notDestination'))
+    // The ticket's origin trigger and a follow-up on its source thread keep the historical source-conversation route.
+    expect(h.engine.reply({ purpose: 'result', ticketId, triggerId: '1', text: 'On origin' }).id).toBe(key('reply', '1', 'On origin'))
+    expect(h.outbox.at(-1)).toMatchObject({ channel: trigger('1').channel })
+    expect(h.engine.reply({ purpose: 'result', ticketId, triggerId: '3', text: 'On source thread' }).id).toBe(key('reply', '3', 'On source thread'))
+    expect(h.outbox.at(-1)).toMatchObject({ channel: trigger('1').channel })
+    // A result without a trigger is unchanged.
+    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done' }).id).toBe(key('reply', ticketId, 'Done'))
+    expect(h.outbox.at(-1)).toMatchObject({ channel: trigger('1').channel })
+  })
+  it('honors the worker\'s report for the origin trigger when a result names it, consuming that permission', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.report(ticketId, { state: 'ready', summary: 'Answered', answers: '1' })
+    expect(h.engine.reply({ purpose: 'result', ticketId, triggerId: '1', text: 'Done' })).toMatchObject({ id: key('reply', '1', 'Done'), status: 'pending' })
+    expect(h.outbox.at(-1)).toMatchObject({ channel: trigger('1').channel, ticketId })
+    expect(h.repo.tickets.get(ticketId)!.answers).toEqual([])
+  })
+  it('uses a follow-up message on the source thread when the worker reported replying to it', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    const followUp = trigger('3', { channel: { source: 'chat', thread: 't1', address: { message: '3' } } })
+    h.engine.receive(followUp); h.settle()
+    h.engine.report(ticketId, { state: 'ready', summary: 'Done', answers: '3' })
+    expect(h.engine.reply({ purpose: 'result', ticketId, triggerId: '3', text: 'Done' })).toMatchObject({ id: key('reply', '3', 'Done'), status: 'pending' })
+    expect(h.outbox.at(-1)).toMatchObject({ channel: followUp.channel, ticketId })
+    expect(h.repo.tickets.get(ticketId)!.answers).toEqual([])
+  })
+  it('finds the ticket whose worker reported a follow-up when a result omits the ticket id', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    const followUp = trigger('2', { threads: [{ source: 'chat', id: 't2' }], channel: { source: 'chat', thread: 't2', address: { message: '2' } } })
+    h.engine.receive(followUp); h.pump(); h.engine.attach(ticketId, '2'); h.settle()
+    h.engine.report(ticketId, { state: 'ready', summary: 'Done', answers: '2' })
+    expect(h.engine.reply({ purpose: 'result', triggerId: '2', text: 'Done' })).toMatchObject({ id: key('reply', '2', 'Done'), status: 'pending' })
+    expect(h.outbox.at(-1)).toMatchObject({ channel: followUp.channel, ticketId })
+    expect(h.repo.tickets.get(ticketId)!.answers).toEqual([])
+  })
+  it('prefers the ticket whose worker reported a follow-up over a newer reached ticket when a result omits the ticket id', () => {
+    const h = harness()
+    const reported = accepted(h).ticketId!
+    const newer = accepted(h, '2', 't2').ticketId!
+    const followUp = trigger('5', { threads: [{ source: 'chat', id: 't5' }], channel: { source: 'chat', thread: 't5', address: { message: '5' } } })
+    h.engine.receive(followUp); h.pump()
+    h.engine.attach(reported, '5'); h.settle()
+    // The newer ticket also reaches the follow-up thread; the worker of the older one reported replying to it.
+    const thread = h.repo.threads.get('chat:t5')!
+    h.repo.threads.save({ ...thread, subscriptions: [...thread.subscriptions, newer] })
+    h.engine.report(reported, { state: 'ready', summary: 'Done', answers: '5' })
+    expect(h.engine.reply({ purpose: 'result', triggerId: '5', text: 'Done' })).toMatchObject({ id: key('reply', '5', 'Done'), status: 'pending' })
+    expect(h.outbox.at(-1)).toMatchObject({ channel: followUp.channel, ticketId: reported })
+    expect(h.repo.tickets.get(reported)!.answers).toEqual([])
+    expect(h.repo.tickets.get(newer)!.answers).toBeUndefined()
+  })
+  it('does not let a context-only thread authorize a destination even when the permission list names it', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.followForContext(ticketId, { source: 'chat', id: 'ctx' })
+    const contextOnly = trigger('4', { threads: [{ source: 'chat', id: 'ctx' }], channel: { source: 'chat', thread: 'ctx', address: { message: '4' } } })
+    h.engine.receive(contextOnly); h.settle()
+    h.engine.report(ticketId, { state: 'ready', summary: 'Done' })
+    const ticket = h.repo.tickets.get(ticketId)!
+    h.repo.tickets.save({ ...ticket, answers: ['4'] })
+    expect(() => h.engine.reply({ purpose: 'result', ticketId, triggerId: '4', text: 'x' })).toThrow(new UserError('notDestination'))
+    expect(h.repo.tickets.get(ticketId)!.answers).toEqual(['4'])
+  })
 })
 describe('ticket commands', () => {
   it('ends a ticket by the same rule on a close and on a ready report: once no PR it opened is open, as the latest of them ended', () => {

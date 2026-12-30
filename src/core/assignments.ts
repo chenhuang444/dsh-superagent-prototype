@@ -15,7 +15,7 @@ export interface WorkerReport {
   question?: string | null
   /** The person's message whose request raised the question; routes the question to the channel where it was written. */
   askedBy?: string
-  /** The person's question this report answers, which the worker thereby takes up; authorizes the main Session to send an answer reply. */
+  /** The person's message this report answers or whose follow-up request it completes, which the worker thereby takes up; authorizes the main Session to send an answer or result there. */
   answers?: string
 }
 /** The note of an Assignment the host restarted; `{forge}` names the code host whose state the worker inspects. */
@@ -96,7 +96,7 @@ export class Assignments extends EnginePart {
    * inputs, emitting `ticket.ready` for a ready report, and ending the ticket when `dropped` or when `ready` and not waiting
    * on followed threads (`followsDone`).
    * @throws UserError for an unknown or ended ticket, an ended assignment, a question combined with a ready result or answer,
-   * or a question/answer referencing a non-human or unreached trigger.
+   * or a question/answer naming a non-human or unreached trigger.
    */
   report(ticketId: string, report: WorkerReport): Ticket {
     const ticket = this.require(ticketId)

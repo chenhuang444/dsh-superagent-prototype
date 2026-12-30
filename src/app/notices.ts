@@ -122,7 +122,7 @@ export function groupEndedRelay(store: Pick<Store, 'groups' | 'tickets'>, groupI
   return { id: `group-ended:${group.id}:${group.ended.at}`, text: JSON.stringify({ kind: 'group_ended', group: groupCard(group, tickets),
     tickets: tickets.map(ticket => ticketCard(ticket)), note: GROUP_ENDED_NOTE }) }
 }
-/** Formats a worker report relay for the main Session (truncating summaries over 600 characters behind `ticket/<id>/result`); `replyTo` names the human question trigger it answers. */
+/** Formats a worker report relay for the main Session (truncating summaries over 600 characters behind `ticket/<id>/result`); `replyTo` names the human message the report answers or whose follow-up request it completes. */
 export function resultRelay(ticket: Ticket, state: string, text: string, replyTo?: string): Relay {
   const id = key('worker-result', ticket.id, ticket.updatedAt, text)
   const summary = text.length > 600 ? { summary: text.slice(0, 600), chars: text.length } : { summary: text }

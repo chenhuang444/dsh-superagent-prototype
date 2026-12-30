@@ -713,3 +713,60 @@ describe('GitLab completion reactions', () => {
     expect(awards.map(item => item.name)).toEqual([DONE_EMOJI])
   })
 })
+
+describe('a result to a Feishu follow-up', () => {
+  it('sends a GitLab ticket\'s result to the Feishu thread where the follow-up asked, not to its source MR', async () => {
+    const request = mrTrigger('main', 9, { addressed: 'mention', text: '请把 Before Fogfall Web 地图 UI 重新提交一下' })
+    h.runtime.receive(request); await h.runtime.idle()
+    const routed = await h.route({ kind: 'accept', trigger_id: request.id, title: '重新提交 Before Fogfall Web 地图 UI',
+      worktree_name: 'fogfall-web-ui', acknowledgement: '收到。' })
+    await h.runtime.idle()
+    const ticketId = (routed.ticket as { ticket_id: string }).ticket_id
+    // The ticket is subscribed to the Feishu topic first; the follow-up then reaches its worker by fan-out, as in the incident.
+    const topic = feishu('6', '@bot 什么情况了', { root_id: 'om_root_webapp8' })
+    h.runtime.receive(topic); await h.runtime.idle()
+    expect(await h.route({ kind: 'attach', ticket_id: ticketId, trigger_id: topic.id })).toMatchObject({ kind: 'attach' })
+    await h.runtime.idle()
+    const followUp = feishu('7', '@bot 把 webapp 8 相关的内容单独提一个 MR 吧', { root_id: 'om_root_webapp8' })
+    const followUpChannel = followUp.channel!, targetMessage = followUpChannel.address.messageId!
+    h.runtime.receive(followUp); await h.runtime.idle()
+    expect(h.runtime.store.tickets.get(ticketId)!.inputs.some(input => input.kind === 'trigger' && input.triggerId === followUp.id)).toBe(true)
+    await h.runTool(`worker-${ticketId}`, 'orchestrator_report', { state: 'ready', summary: '已拆出独立 MR !414', reply_to_trigger_id: followUp.id })
+    await h.runtime.idle()
+    expect(h.relays(h.runtime.masterId).filter(item => item.kind === 'worker_report').at(-1)).toMatchObject({ state: 'ready', answer_to: followUp.id })
+    const resultText = '已拆出独立 MR !414，可合并。'
+    expect(await h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticketId, purpose: 'result', trigger_id: followUp.id, text: resultText }))
+      .toEqual({ status: 'sent' })
+    expect(h.runtime.store.receipts.get(key('reply', followUp.id, resultText))).toMatchObject({ ticketId, channel: followUpChannel, text: resultText, status: 'sent' })
+    const lark = vi.mocked(Commands.prototype.lark).mock.calls.map(([args]) => args)
+    expect(lark.filter(args => args.includes('+messages-reply') && args.includes(targetMessage)))
+      .toEqual([expect.arrayContaining(['--message-id', targetMessage, '--markdown', resultText])])
+    // The result did not go to the GitLab MR the ticket started from.
+    expect(vi.mocked(Commands.prototype.run).mock.calls.some(([, args]) => args.some(argument => argument.includes(resultText)))).toBe(false)
+  })
+
+  it('refuses a follow-up destination the worker did not report, then delivers the result to the source conversation', async () => {
+    const request = mrTrigger('main', 9, { addressed: 'mention', text: '请把 Before Fogfall Web 地图 UI 重新提交一下' })
+    h.runtime.receive(request); await h.runtime.idle()
+    const routed = await h.route({ kind: 'accept', trigger_id: request.id, title: '重新提交 Before Fogfall Web 地图 UI',
+      worktree_name: 'fogfall-web-ui', acknowledgement: '收到。' })
+    await h.runtime.idle()
+    const ticketId = (routed.ticket as { ticket_id: string }).ticket_id
+    const followUp = feishu('7', '@bot 把 webapp 8 相关的内容单独提一个 MR 吧', { root_id: 'om_root_webapp8' })
+    const targetMessage = followUp.channel!.address.messageId!
+    h.runtime.receive(followUp); await h.runtime.idle()
+    expect(await h.route({ kind: 'attach', ticket_id: ticketId, trigger_id: followUp.id })).toMatchObject({ kind: 'attach' })
+    await h.runtime.idle()
+    await h.runTool(`worker-${ticketId}`, 'orchestrator_report', { state: 'ready', summary: '已拆出独立 MR !414' })
+    await h.runtime.idle()
+    expect(h.relays(h.runtime.masterId).filter(item => item.kind === 'worker_report').at(-1)).not.toHaveProperty('answer_to')
+    const resultText = '已拆出独立 MR !414，可合并。'
+    await expect(h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticketId, purpose: 'result', trigger_id: followUp.id, text: resultText }))
+      .rejects.toThrow('only when the worker reported reply_to_trigger_id')
+    expect(vi.mocked(Commands.prototype.lark).mock.calls.some(([args]) => args.includes('+messages-reply') && args.includes(targetMessage))).toBe(false)
+    // Omitting trigger_id falls back to the source conversation: the ticket's MR shows the result.
+    expect(await h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticketId, purpose: 'result', text: resultText })).toEqual({ status: 'sent' })
+    expect(h.runtime.store.receipts.get(key('reply', ticketId, resultText))).toMatchObject({ ticketId, status: 'sent' })
+    expect(vi.mocked(Commands.prototype.run).mock.calls.some(([, args]) => args.some(argument => argument.includes(resultText)))).toBe(true)
+  })
+})
